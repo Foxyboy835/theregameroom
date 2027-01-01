@@ -17,6 +17,9 @@ import { randomInt, shuffle } from './util.js';
 export const RANKS = ['A', '2', '3', '4', '5', '6', '7', '8', '9', '10', 'J', 'Q', 'K'];
 export const SUITS = ['h', 'd', 'c', 's'];
 const rankOf = (card) => card.slice(0, -1);
+const NAMES = { A: 'Aces', J: 'Jacks', Q: 'Queens', K: 'Kings' };
+export const plural = (rank) => NAMES[rank] || rank + 's';
+const single = (rank) => ({ A: 'Ace', J: 'Jack', Q: 'Queen', K: 'King' }[rank] || rank);
 
 export function newDeck(rand = randomInt) {
   const deck = [];
@@ -74,7 +77,7 @@ function collectBooks(g, id) {
     if (n === 4) {
       g.hands[id] = hand.filter((c) => rankOf(c) !== r);
       g.books[id].push(r);
-      push(g, { kind: 'book', player: id, rank: r, text: `{${id}} made a book of ${r}s` });
+      push(g, { kind: 'book', player: id, rank: r, text: `{${id}} made a book of ${plural(r)}` });
       return collectBooks(g, id);
     }
   }
@@ -146,7 +149,7 @@ export function ask(g, from, target, rank) {
     g.hands[target] = g.hands[target].filter((c) => rankOf(c) !== rank);
     g.hands[from].push(...given);
     sortHand(g.hands[from]);
-    push(g, { kind: 'gave', from: target, to: from, rank, count: given.length, text: `{${from}} asked {${target}} for ${rank}s and got ${given.length}` });
+    push(g, { kind: 'gave', from: target, to: from, rank, count: given.length, text: `{${from}} asked {${target}} for ${plural(rank)} and got ${given.length}` });
     collectBooks(g, from);
     if (checkOver(g)) return { ok: true };
     // Same player goes again (drawing first if they emptied their hand).
@@ -154,7 +157,7 @@ export function ask(g, from, target, rank) {
     return { ok: true };
   }
 
-  push(g, { kind: 'fish', from, target, rank, text: `{${from}} asked {${target}} for ${rank}s. Go fish!` });
+  push(g, { kind: 'fish', from, target, rank, text: `{${from}} asked {${target}} for ${plural(rank)}. Go fish!` });
   return fish(g, from, rank);
 }
 
@@ -168,7 +171,7 @@ function fish(g, id, askedRank) {
   g.hands[id].push(card);
   sortHand(g.hands[id]);
   const lucky = askedRank && rankOf(card) === askedRank;
-  push(g, { kind: 'draw', player: id, lucky, text: lucky ? `{${id}} fished the ${askedRank} they wanted and goes again` : null });
+  push(g, { kind: 'draw', player: id, lucky, text: lucky ? `{${id}} fished the ${single(askedRank)} they wanted and goes again` : null });
   collectBooks(g, id);
   if (checkOver(g)) return { ok: true };
   if (lucky) prepareTurn(g);

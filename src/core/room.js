@@ -14,6 +14,7 @@ export const GAMES = {
   doodle: { name: 'Doodle Guess', min: 3, max: 10, ready: false },
   connect4: { name: 'Connect Four', min: 2, max: 2, ready: false },
   trivia: { name: 'Quick Trivia', min: 2, max: 20, ready: false },
+  bowling: { name: 'Retro Bowling', min: 1, max: 6, ready: false },
 };
 
 export const CARD_BACKS = ['classic', 'sunset', 'lime', 'midnight'];
