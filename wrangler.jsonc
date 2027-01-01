@@ -17,9 +17,20 @@
   // Each room is its own Durable Object: one small server per room code
   // that holds the players, the tables and the secret cards.
   "durable_objects": {
-    "bindings": [{ "name": "ROOMS", "class_name": "Room" }]
+    "bindings": [
+      { "name": "ROOMS", "class_name": "Room" },
+      // One site-wide list of rooms, for Housekeeping and Open events.
+      { "name": "DIRECTORY", "class_name": "Directory" }
+    ]
   },
-  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Room"] }],
+  "migrations": [
+    { "tag": "v1", "new_sqlite_classes": ["Room"] },
+    { "tag": "v2", "new_sqlite_classes": ["Directory"] }
+  ],
+
+  // Housekeeping sign-in settings are added in the Cloudflare dashboard
+  // (see README). keep_vars stops deploys from wiping them.
+  "keep_vars": true,
 
   "observability": { "enabled": true }
 }

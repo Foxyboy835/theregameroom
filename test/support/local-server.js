@@ -11,12 +11,18 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { register } from 'node:module';
 
 register(pathToFileURL(path.join(path.dirname(fileURLToPath(import.meta.url)), 'hooks.js')));
-const { Room } = await import('../../src/room-do.js');
-const { makeRoomCode } = await import('../../src/core/util.js');
+const { default: worker, Room, Directory } = await import('../../src/worker.js');
 
+const port = Number(process.env.PORT || 8787);
 const PUBLIC = path.join(path.dirname(fileURLToPath(import.meta.url)), '../../public');
 const TYPES = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.svg': 'image/svg+xml', '.webmanifest': 'application/manifest+json' };
-const rooms = new Map();
+// Fake Cloudflare settings. For trying Housekeeping locally, set
+// LOCAL_ADMIN_ID to a Discord id; the test signs a session cookie itself.
+const env = {
+  DISCORD_CLIENT_ID: 'local', DISCORD_CLIENT_SECRET: 'local',
+  SESSION_SECRET: process.env.SESSION_SECRET || 'local-session-secret',
+  ADMIN_DISCORD_IDS: process.env.LOCAL_ADMIN_ID || '',
+};
 
 function makeCtx() {
   const store = new Map();
@@ -27,7 +33,7 @@ function makeCtx() {
       get: async (k) => structuredClone(store.get(k)),
       put: async (k, v) => { store.set(k, structuredClone(v)); },
       deleteAll: async () => store.clear(),
-      setAlarm: async (t) => { clearTimeout(timer); timer = setTimeout(() => ctx.room.alarm(), Math.max(0, Math.min(t - Date.now(), 2 ** 31 - 1))); },
+      setAlarm: async (t) => { clearTimeout(timer); timer = setTimeout(() => ctx.obj.alarm?.(), Math.max(0, Math.min(t - Date.now(), 2 ** 31 - 1))); },
     },
     blockConcurrencyWhile: async (fn) => fn(),
     acceptWebSocket: (ws) => sockets.push(ws),
@@ -36,16 +42,26 @@ function makeCtx() {
   return ctx;
 }
 
-async function getRoom(code, create = false) {
-  if (!rooms.has(code) && create) {
-    const ctx = makeCtx();
-    const room = new Room(ctx, {});
-    ctx.room = room;
-    await new Promise((r) => setTimeout(r, 0));
-    rooms.set(code, room);
-  }
-  return rooms.get(code);
+function namespace(Cls) {
+  const objs = new Map();
+  return {
+    objs,
+    idFromName: (n) => n,
+    get(id) {
+      if (!objs.has(id)) {
+        const ctx = makeCtx();
+        const obj = new Cls(ctx, env);
+        ctx.obj = obj;
+        const real = obj.fetch.bind(obj);
+        obj.fetch = (input, init) => real(input instanceof Request && !init ? input : new Request(input, init));
+        objs.set(id, obj);
+      }
+      return objs.get(id);
+    },
+  };
 }
+env.ROOMS = namespace(Room);
+env.DIRECTORY = namespace(Directory);
 
 // ---- minimal WebSocket server (text frames only) ----
 function wsWrap(socket) {
@@ -96,21 +112,18 @@ const server = http.createServer(async (req, res) => {
   const url = new URL(req.url, 'http://x');
   const parts = url.pathname.split('/').filter(Boolean);
   if (parts[0] === 'api') {
-    const send = (status, data) => { res.writeHead(status, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(data)); };
-    if (parts[1] === 'rooms' && parts.length === 2 && req.method === 'POST') {
-      let body = '';
-      for await (const chunk of req) body += chunk;
-      const parsed = JSON.parse(body || '{}');
-      const code = makeRoomCode();
-      const room = await getRoom(code, true);
-      const r = await room.fetch(new Request('https://room/init', { method: 'POST', body: JSON.stringify({ code, hostName: parsed.hostName, settings: parsed.settings }) }));
-      return send(r.status, await r.json());
-    }
-    if (parts[1] === 'rooms' && parts.length === 3) {
-      const room = await getRoom(parts[2].toUpperCase());
-      return send(200, room ? await (await room.fetch(new Request('https://room/info'))).json() : { exists: false });
-    }
-    return send(404, { error: 'Not found.' });
+    let body;
+    if (req.method !== 'GET' && req.method !== 'HEAD') { body = ''; for await (const chunk of req) body += chunk; }
+    const headers = new Headers();
+    for (const [k, v] of Object.entries(req.headers)) headers.set(k, Array.isArray(v) ? v.join(', ') : v);
+    const r = await worker.fetch(new Request(`http://localhost:${port}${req.url}`, { method: req.method, headers, body }), env);
+    const out = {};
+    r.headers.forEach((v, k) => { out[k] = v; });
+    const cookies = r.headers.getSetCookie?.() || [];
+    if (cookies.length) out['set-cookie'] = cookies;
+    res.writeHead(r.status, out);
+    res.end(Buffer.from(await r.arrayBuffer()));
+    return;
   }
   let file = path.join(PUBLIC, path.normalize(url.pathname).replace(/^(\.\.[/\\])+/, ''));
   if (!file.startsWith(PUBLIC)) file = path.join(PUBLIC, 'index.html');
@@ -126,7 +139,8 @@ const server = http.createServer(async (req, res) => {
 
 server.on('upgrade', async (req, socket) => {
   const parts = new URL(req.url, 'http://x').pathname.split('/').filter(Boolean);
-  const room = parts[3] === 'ws' ? await getRoom(String(parts[2]).toUpperCase()) : null;
+  const code = String(parts[2] || '').toUpperCase();
+  const room = parts[3] === 'ws' && env.ROOMS.objs.has(code) ? env.ROOMS.get(code) : null;
   if (!room || !room.core) { socket.end('HTTP/1.1 404 Not Found\r\n\r\n'); return; }
   const accept = createHash('sha1').update(req.headers['sec-websocket-key'] + '258EAFA5-E914-47DA-95CA-C5AB0DC85B11').digest('base64');
   socket.write(`HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${accept}\r\n\r\n`);
@@ -144,5 +158,4 @@ server.on('upgrade', async (req, socket) => {
   socket.on('error', closed);
 });
 
-const port = Number(process.env.PORT || 8787);
 server.listen(port, () => console.log(`ThereGameroom running at http://localhost:${port}`));

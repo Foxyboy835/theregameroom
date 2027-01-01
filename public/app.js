@@ -91,12 +91,26 @@ function route() {
   const params = new URLSearchParams(query || '');
   if (parts[0] !== 'r' && room) { room.close(); room = null; }
   keepAwake(false);
+  if (parts[0] === 'housekeeping') { document.title = 'Housekeeping · ThereGameroom'; return import('./housekeeping.js').then((m) => m.renderHousekeeping(app, toast)); }
+  if (parts[0] === 'events') return renderEvents();
   if (parts[0] === 'host') return renderHost();
   if (parts[0] === 'join') return renderJoin(params.get('code') || '');
   if (parts[0] === 'r' && parts[1]) return openRoom(parts[1].toUpperCase());
   return renderHome();
 }
 window.addEventListener('hashchange', route);
+
+// Site-wide banner set in Housekeeping.
+fetch('/api/site').then((r) => r.json()).then(({ banner }) => {
+  if (!banner) return;
+  const el = document.createElement('div');
+  el.className = 'announce';
+  el.style.background = 'linear-gradient(100deg,#3FE0D0,#2F8CFF)';
+  el.style.position = 'relative';
+  el.setAttribute('role', 'status');
+  el.innerHTML = `<span class="tagline">NEWS</span><span>${esc(banner)}</span>`;
+  document.body.prepend(el);
+}).catch(() => {});
 
 // One click handler for the whole page: elements say what they do with data-act.
 const actions = {};
@@ -128,9 +142,9 @@ function renderHome() {
         <a class="pill" href="#/join" style="background:#E6ECFF;margin-right:40px"><div class="in" style="background:var(--blue)">
           <div class="top"><span class="ico">${icon('key', 24)}</span><span class="name">Join with a code</span></div>
           <div class="sub">Got a code from your host? Jump in</div></div></a>
-        <div class="pill soon" style="background:#FFE6F0;margin-right:40px" aria-disabled="true"><div class="in" style="background:var(--pink)">
+        <a class="pill" href="#/events" style="background:#FFE6F0;margin-right:40px"><div class="in" style="background:var(--pink)">
           <div class="top"><span class="ico">${icon('globe', 24)}</span><span class="name">Browse open events</span></div>
-          <div class="sub">Coming soon</div></div></div>
+          <div class="sub">Find a game night that's happening now</div></div></a>
       </nav>
       <p class="muted" style="font-size:14px">No emails. No sign-ups. Works on your phone.</p>
     </div>
@@ -156,10 +170,30 @@ function renderHome() {
   </div>`;
 }
 
+// ---------- open events ----------
+async function renderEvents() {
+  document.title = 'Open events · ThereGameroom';
+  app.innerHTML = `<div class="wrap"><div class="topbar"><a class="logo" href="#/">ThereGameroom</a><a class="btn" href="#/host">Host an event</a></div><h1 style="font-size:40px;margin-bottom:18px">Open events</h1><p class="muted">Loading…</p></div>`;
+  let rooms = [];
+  try { rooms = (await (await fetch('/api/events')).json()).rooms || []; } catch { /* offline */ }
+  const grads = ['var(--teal)', 'var(--pink)', 'var(--violet)', 'var(--blue)', 'var(--lime)'];
+  const phase = { lobby: 'Starting soon', round: 'Playing', between: 'Between rounds' };
+  app.innerHTML = `<div class="wrap"><div class="topbar"><a class="logo" href="#/">ThereGameroom</a><a class="btn" href="#/host">Host an event</a></div>
+    <h1 style="font-size:40px;margin-bottom:6px">Open events</h1>
+    <p class="muted" style="margin-bottom:20px">Events whose hosts chose to list them. Others are code-only.</p>
+    ${rooms.length ? `<div class="grid" style="--min:260px">${rooms.map((r, i) => `<div class="glow" style="background:${grads[i % grads.length]}"><div class="panel stack" style="gap:8px">
+      <div class="row" style="justify-content:space-between"><span class="tag">${phase[r.phase] || ''}${r.phase === 'round' ? ' · round ' + r.round : ''}</span><span class="chip code">${esc(r.code)}</span></div>
+      <h2 style="font-size:24px">${esc(r.name)}</h2>
+      <div class="muted" style="font-size:14px">${esc(r.gameName)} · ${r.format === 'elim' ? 'Elimination' : 'Points'} · ${r.players} player${r.players === 1 ? '' : 's'} · host ${esc(r.host)}</div>
+      <a class="btn primary" href="#/r/${esc(r.code)}">${r.phase === 'lobby' ? 'Join' : r.lateJoin && r.format !== 'elim' ? 'Join the waiting room' : 'Watch'}</a>
+    </div></div>`).join('')}</div>` : '<div class="panel"><p class="muted">No open events right now. Why not host one?</p></div>'}
+  </div>`;
+}
+
 // ---------- host setup ----------
 const hostForm = {
   eventName: '', hostName: '', game: 'gofish', format: 'points', rounds: 5, tableSize: 4, matchups: 'shuffle',
-  locked: false, lateJoin: true, spectators: true, hostPlays: true, cardBack: 'classic', error: '', busy: false,
+  locked: false, lateJoin: true, spectators: true, hostPlays: true, listed: false, maxPlayers: 32, cardBack: 'classic', error: '', busy: false,
 };
 
 function renderHost() {
@@ -215,6 +249,9 @@ function renderHost() {
           ${toggle('lateJoin', 'Late joiners go to the waiting room', 'They get a seat when the next round starts')}
           ${toggle('spectators', 'Allow spectators', 'People can watch tables without playing')}
           ${toggle('hostPlays', 'I want to play too', 'Turn off to only run the event')}
+          ${toggle('listed', 'List on Open events', 'Anyone can find and join it. Off means code-only.')}
+          <div class="toggle-row"><div><div>Max players</div><div class="d">Up to 100. Extra people can still watch.</div></div>
+            <div class="stepper"><button type="button" data-act="hostStep" data-key="maxPlayers" data-d="-4" aria-label="Fewer players">−</button><output>${f.maxPlayers}</output><button type="button" data-act="hostStep" data-key="maxPlayers" data-d="4" aria-label="More players">+</button></div></div>
         </section>
         <section class="panel stack">
           <h2 style="font-size:24px"><span style="color:#8ED82B">5</span> Card back</h2>
@@ -252,7 +289,7 @@ actions.hostSet = (d) => {
 actions.hostToggle = (d) => { saveHostInputs(); hostForm[d.key] = !hostForm[d.key]; renderHost(); };
 actions.hostStep = (d) => {
   saveHostInputs();
-  const limits = { rounds: [1, 20], tableSize: [2, GAME_LIST.find((x) => x.id === hostForm.game).max] };
+  const limits = { rounds: [1, 20], tableSize: [2, GAME_LIST.find((x) => x.id === hostForm.game).max], maxPlayers: [4, 100] };
   const [lo, hi] = limits[d.key];
   hostForm[d.key] = Math.max(lo, Math.min(hi, hostForm[d.key] + Number(d.d)));
   renderHost();
@@ -268,7 +305,7 @@ actions.createRoom = async (data) => {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         hostName: f.hostName,
-        settings: { eventName: f.eventName, game: f.game, format: f.format, rounds: f.rounds, tableSize: f.tableSize, matchups: f.matchups, locked: f.locked, lateJoin: f.lateJoin, spectators: f.spectators, hostPlays: f.hostPlays, cardBack: f.cardBack },
+        settings: { eventName: f.eventName, game: f.game, format: f.format, rounds: f.rounds, tableSize: f.tableSize, matchups: f.matchups, locked: f.locked, lateJoin: f.lateJoin, spectators: f.spectators, hostPlays: f.hostPlays, listed: f.listed, maxPlayers: f.maxPlayers, cardBack: f.cardBack },
       }),
     });
     const out = await res.json();

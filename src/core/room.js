@@ -52,7 +52,8 @@ export function cleanSettings(raw = {}) {
     lateJoin: raw.lateJoin !== false,
     spectators: raw.spectators !== false,
     hostPlays: raw.hostPlays !== false,
-    maxPlayers: int(raw.maxPlayers, 2, 64, 32),
+    maxPlayers: int(raw.maxPlayers, 2, 100, 32),
+    listed: raw.listed === true,
     cardBack: pick(raw.cardBack, CARD_BACKS, 'classic'),
   };
 }
@@ -501,6 +502,86 @@ export class RoomCore {
       if (moved) { this.afterMove(t, now); changed = true; } else t.deadline = null;
     }
     return changed;
+  }
+
+  // ---------- Housekeeping ----------
+
+  // Short description for the site-wide list of rooms.
+  summary() {
+    const d = this.data;
+    const people = Object.values(d.players).filter((p) => p.status !== 'removed' && p.status !== 'left');
+    return {
+      code: d.code,
+      name: d.settings.eventName,
+      host: d.players[d.hostId]?.name || 'Host',
+      game: d.settings.game,
+      gameName: GAMES[d.settings.game].name,
+      format: d.settings.format,
+      phase: d.phase,
+      round: d.round,
+      players: people.filter((p) => p.role !== 'spectator').length,
+      online: people.filter((p) => p.connected).length,
+      locked: d.locked,
+      listed: !!d.settings.listed,
+      wrapping: !!d.wrapping,
+      lateJoin: d.settings.lateJoin,
+      createdAt: d.createdAt,
+      lastActive: d.lastActive || d.createdAt,
+    };
+  }
+
+  // Everything an admin may see about a room (never PINs or tokens).
+  adminView() {
+    const d = this.data;
+    return {
+      summary: this.summary(),
+      settings: d.settings,
+      players: d.order.map((id) => d.players[id]).map((p) => ({ id: p.id, name: p.name, role: p.role, status: p.status, score: p.score, connected: p.connected, isHost: p.id === d.hostId })),
+      tables: d.tables.map((t) => ({ n: t.n, ids: t.ids, result: t.result, ...MODULES[d.settings.game].summary(t.game) })),
+      activity: d.activity.slice(-40),
+      announcement: d.announcement || null,
+    };
+  }
+
+  // Actions from Housekeeping. Returns { ok, changed, pin?, kick?, error? }.
+  async adminAction(msg, now = Date.now()) {
+    const d = this.data;
+    switch (msg?.t) {
+      case 'resetHostPin': {
+        const pin = makePin(6);
+        d.hostPinHash = await hashSecret(pin, d.salt + ':host');
+        delete d.fails.host;
+        note(d, now, 'Host PIN was reset by an admin');
+        return { ok: true, changed: true, pin };
+      }
+      case 'lock':
+      case 'unlock':
+        d.locked = msg.t === 'lock';
+        note(d, now, d.locked ? 'Room locked by an admin' : 'Room unlocked by an admin');
+        return { ok: true, changed: true };
+      case 'announce': {
+        const text = typeof msg.text === 'string' ? msg.text.replace(/[\u0000-\u001f\u007f]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 160) : '';
+        d.announcement = text ? { text, at: now, admin: true } : null;
+        return { ok: true, changed: true };
+      }
+      case 'end':
+        if (d.phase !== 'finished') {
+          d.phase = 'finished';
+          for (const t of d.tables) t.deadline = null;
+          note(d, now, 'Event ended by an admin');
+        }
+        return { ok: true, changed: true };
+      case 'remove': {
+        const p = d.players[String(msg.id)];
+        if (!p || p.id === d.hostId) return { ok: false, error: "Can't remove that player." };
+        p.status = 'removed';
+        p.tokenHash = null;
+        note(d, now, `${p.name} was removed by an admin`);
+        this.resetDeadlinesFor(p.id, now);
+        return { ok: true, changed: true, kick: p.id };
+      }
+    }
+    return { ok: false, error: 'Unknown action.' };
   }
 
   // ---------- what each person sees ----------
