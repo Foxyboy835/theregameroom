@@ -103,7 +103,9 @@ const actions = {};
 app.addEventListener('click', (e) => {
   const el = e.target.closest('[data-act]');
   if (!el || el.disabled) return;
-  const fn = actions[el.dataset.act];
+  const act = el.dataset.act;
+  if (act.startsWith('g:')) { e.preventDefault(); gameAction(act.slice(2), el.dataset, el); return; }
+  const fn = actions[act];
   if (fn) { e.preventDefault(); fn(el.dataset, el); }
 });
 app.addEventListener('submit', (e) => {
@@ -166,7 +168,7 @@ function renderHost() {
   const choice = (key, value, title, desc, grad) => `<button type="button" class="choice" data-act="hostSet" data-key="${key}" data-value="${value}" aria-pressed="${f[key] === value}" style="--c:${grad}"><div class="t">${title}</div><div class="d">${desc}</div></button>`;
   const toggle = (key, title, desc) => `<div class="toggle-row"><div><div>${title}</div><div class="d">${desc}</div></div><button type="button" class="switch" role="switch" aria-checked="${f[key]}" aria-label="${title}" data-act="hostToggle" data-key="${key}"></button></div>`;
   const n = 14;
-  const tables = Math.ceil(n / f.tableSize);
+  const tables = Math.ceil(n / (GAME_LIST.find((x) => x.id === f.game).max === 2 ? 2 : f.tableSize));
   app.innerHTML = `<div class="wrap">
     <div class="topbar"><a class="logo" href="#/">ThereGameroom</a><a href="#/" class="muted" style="text-decoration:none">Cancel</a></div>
     <h1 style="font-size:44px">Set up your event</h1>
@@ -196,8 +198,10 @@ function renderHost() {
         </section>
         <section class="panel stack">
           <h2 style="font-size:24px"><span style="color:#B07CFF">3</span> Tables and matchups</h2>
-          <div class="row" style="justify-content:space-between"><div><div>Players per table</div><div class="muted" style="font-size:13px">Tables are balanced, never bigger than this</div></div>
-            <div class="stepper"><button type="button" data-act="hostStep" data-key="tableSize" data-d="-1" aria-label="Fewer per table">−</button><output>${f.tableSize}</output><button type="button" data-act="hostStep" data-key="tableSize" data-d="1" aria-label="More per table">+</button></div></div>
+          ${GAME_LIST.find((x) => x.id === f.game).max === 2
+            ? `<div class="row" style="justify-content:space-between"><div><div>2 players per board</div><div class="muted" style="font-size:13px">With an odd number of players, one gets a bye each round</div></div></div>`
+            : `<div class="row" style="justify-content:space-between"><div><div>Players per ${f.game === 'bowling' ? 'lane' : 'table'}</div><div class="muted" style="font-size:13px">Tables are balanced, never bigger than this</div></div>
+            <div class="stepper"><button type="button" data-act="hostStep" data-key="tableSize" data-d="-1" aria-label="Fewer per table">−</button><output>${f.tableSize}</output><button type="button" data-act="hostStep" data-key="tableSize" data-d="1" aria-label="More per table">+</button></div></div>`}
           <div>Who plays with who</div>
           <div class="grid" style="--min:190px">
             ${choice('matchups', 'shuffle', 'Shuffle each round', 'New opponents every round, picked for you.', 'var(--blue)')}
@@ -236,11 +240,19 @@ function saveHostInputs() {
   hostForm.eventName = form.eventName.value;
   hostForm.hostName = form.hostName.value;
 }
-actions.hostSet = (d) => { saveHostInputs(); hostForm[d.key] = d.value; renderHost(); };
+actions.hostSet = (d) => {
+  saveHostInputs();
+  hostForm[d.key] = d.value;
+  if (d.key === 'game') {
+    const g = GAME_LIST.find((x) => x.id === d.value);
+    hostForm.tableSize = Math.min(Math.max(2, hostForm.tableSize), g.max);
+  }
+  renderHost();
+};
 actions.hostToggle = (d) => { saveHostInputs(); hostForm[d.key] = !hostForm[d.key]; renderHost(); };
 actions.hostStep = (d) => {
   saveHostInputs();
-  const limits = { rounds: [1, 20], tableSize: [2, 6] };
+  const limits = { rounds: [1, 20], tableSize: [2, GAME_LIST.find((x) => x.id === hostForm.game).max] };
   const [lo, hi] = limits[d.key];
   hostForm[d.key] = Math.max(lo, Math.min(hi, hostForm[d.key] + Number(d.d)));
   renderHost();
@@ -306,8 +318,8 @@ actions.joinCheck = async (data) => {
 // ---------- the room ----------
 let room = null;
 const ui = {
-  selRank: null, selTarget: null, tab: 'table', help: false, plan: null, pick: null,
-  lastSeq: {}, lastHand: [], lastStatus: null, lastTurnMine: false, lastPhase: null, joinError: '', joinNeedPin: false, hostLogin: false,
+  tab: 'table', help: false, plan: null, pick: null, game: {},
+  lastSeq: {}, lastStatus: null, lastTurnMine: false, lastPhase: null, joinError: '', joinNeedPin: false, hostLogin: false,
 };
 
 class RoomConnection {
@@ -420,7 +432,7 @@ function banner(text) {
 function openRoom(code) {
   if (room?.code === code) return renderRoom();
   room?.close();
-  Object.assign(ui, { selRank: null, selTarget: null, tab: 'table', plan: null, pick: null, lastSeq: {}, lastHand: [], lastStatus: null, lastPhase: null, joinError: '', joinNeedPin: false, hostLogin: false });
+  Object.assign(ui, { tab: 'table', plan: null, pick: null, game: {}, lastSeq: {}, lastStatus: null, lastPhase: null, joinError: '', joinNeedPin: false, hostLogin: false });
   app.innerHTML = `<div class="wrap"><div class="topbar"><a class="logo" href="#/">ThereGameroom</a></div><p class="muted">Connecting to room ${esc(code)}…</p></div>`;
   room = new RoomConnection(code);
 }
@@ -436,7 +448,7 @@ function name(id) { return room.state.names[id] || 'Someone'; }
 
 function roomHeader(extra = '') {
   const s = room.state;
-  const showHelp = s.phase === 'round';
+  const showHelp = s.phase !== 'finished';
   return `<div class="topbar">
     <div class="row"><a class="logo" href="#/">ThereGameroom</a><span class="chip code">${esc(s.code)}</span>${s.round ? `<span class="chip">Round ${s.round}${s.settings.format === 'points' ? ' of ' + s.settings.rounds : ''}</span>` : ''}${s.locked ? '<span class="chip gold">Locked</span>' : ''}${s.paused ? '<span class="chip gold">Paused</span>' : ''}</div>
     <div class="row">${extra}${showHelp ? '<button class="icon-btn" data-act="help" aria-label="How to play">?</button>' : ''}${s.you ? '<button class="btn ghost" data-act="leave">Leave</button>' : ''}</div>
@@ -451,7 +463,7 @@ function renderRoom() {
   if (!you) return renderRoomJoin();
 
   // Notice changes worth a sound: my turn, getting a seat, winning.
-  const myTurn = s.myTable && s.myTable.game.turn === you.id && !s.myTable.game.over;
+  const myTurn = s.myTable && !s.myTable.game.over && (s.myTable.game.turn === you.id || (s.myTable.game.phase === 'setup' && !s.myTable.game.sides?.find((x) => x.id === you.id)?.ready));
   if (myTurn && !ui.lastTurnMine) beep('turn');
   ui.lastTurnMine = !!myTurn;
   if (ui.lastStatus === 'waiting' && s.myTable) { beep('seat'); toast("You've got a seat! Your table is starting."); }
@@ -470,7 +482,9 @@ function renderRoom() {
   const saved = store.get(s.code);
   const hostTabs = you.isHost && s.phase === 'round' && s.myTable
     ? `<div class="row"><button class="btn ${ui.tab === 'table' ? 'blue' : ''}" data-act="tab" data-tab="table">My table</button><button class="btn ${ui.tab === 'dash' ? 'blue' : ''}" data-act="tab" data-tab="dash">Host dashboard</button></div>` : '';
-  app.innerHTML = `<div class="wrap">${roomHeader(hostTabs)}${body}</div>${ui.help ? helpDialog() : ''}${pinDialog(saved)}`;
+  const bar = s.announcement ? `<div class="announce" role="status"><span class="tagline">HOST</span><span>${esc(s.announcement.text)}</span></div>` : '';
+  const wrapNote = s.wrapping && s.phase === 'round' ? '<div class="error" style="background:#3A2A14;color:#FFD9A0;margin-bottom:14px">The host is wrapping up: finish your game for the final scores. No new rounds will start.</div>' : '';
+  app.innerHTML = `${bar}<div class="wrap">${roomHeader(hostTabs)}${wrapNote}${body}</div>${ui.help ? helpDialog() : ''}${pinDialog(saved)}`;
   afterRender();
 }
 
@@ -584,6 +598,19 @@ function lobbyView() {
   </div>`;
 }
 
+function announceBox() {
+  const s = room.state;
+  return `<form class="row" data-submit="announce" style="gap:8px">
+    <label class="sr" for="announce">Announcement</label>
+    <input class="input" id="announce" name="text" maxlength="160" placeholder="Announce to everyone, e.g. Final round in 5 minutes!" style="flex:1 1 240px;height:46px">
+    <button class="btn gold">Announce</button>
+    ${s.announcement ? '<button type="button" class="btn ghost" data-act="clearAnnounce">Clear</button>' : ''}
+  </form>`;
+}
+actions.announce = (data, form) => { const text = String(data.get('text') || '').trim(); if (text) room.send({ t: 'announce', text }); form.reset(); };
+actions.clearAnnounce = () => room.send({ t: 'announce', text: '' });
+actions.wrap = () => { if (confirm('Wrap up the event? Tables already playing can finish and count, but no new rounds will start and nobody new can join.')) room.send({ t: 'wrap' }); };
+
 function hostControls(where) {
   const s = room.state;
   const count = eligibleIds().length;
@@ -592,8 +619,9 @@ function hostControls(where) {
     <div class="row" style="justify-content:space-between"><h2 style="font-size:22px">Host controls</h2><span class="chip gold">ONLY YOU SEE THIS</span></div>
     <div class="row">
       <button class="btn ${s.locked ? 'gold' : ''}" data-act="lock">${s.locked ? 'Room locked · Unlock' : 'Lock room'}</button>
-      ${where !== 'lobby' ? `<button class="btn danger" data-act="endEvent">End event</button>` : ''}
+      ${where !== 'lobby' ? `<button class="btn" data-act="wrap">Wrap up event</button><button class="btn danger" data-act="endEvent">End now</button>` : ''}
     </div>
+    ${announceBox()}
     ${s.settings.matchups === 'manual' ? matchupBuilder() : ''}
     <button class="btn primary big" data-act="${where === 'lobby' ? 'start' : 'nextRound'}" ${count < 2 ? 'disabled' : ''}>${startLabel}</button>
     ${count < 2 ? '<p class="muted" style="text-align:center;font-size:13px">You need at least 2 players.</p>' : ''}
@@ -603,7 +631,7 @@ function hostControls(where) {
 actions.lock = () => room.send({ t: 'lock', on: !room.state.locked });
 actions.start = () => { if (room.state.settings.matchups === 'manual') saveMatchups(); room.send({ t: 'start' }); };
 actions.nextRound = () => { if (room.state.settings.matchups === 'manual') saveMatchups(); room.send({ t: 'nextRound' }); };
-actions.endEvent = () => { if (confirm('End the event for everyone now?')) room.send({ t: 'endEvent' }); };
+actions.endEvent = () => { if (confirm('End the event right now? Games in progress stop and will not count.')) room.send({ t: 'endEvent' }); };
 actions.pause = () => room.send({ t: 'pause', on: !room.state.paused });
 actions.remove = (d) => { if (confirm(`Remove ${name(d.id)} from the room?`)) room.send({ t: 'remove', id: d.id }); };
 
@@ -661,6 +689,7 @@ function roundView() {
   const you = s.you;
   if (you.isHost && (!s.myTable || ui.tab === 'dash')) return dashboardView();
   if (s.myTable) return tableView(s.myTable, true);
+  if (you.bye && !s.watchTable) return `<div class="stack"><section class="banner violet"><div style="font-size:13px;letter-spacing:1.5px;opacity:.92">BYE ROUND</div><h1 style="font-size:clamp(28px,5vw,38px);margin-top:6px">You have a bye this round.</h1><p style="margin-top:8px">There was an odd number of players, so you sit this one out${s.settings.format === 'elim' ? ' and move on to the next round automatically' : ''}. You'll be back in next round.</p></section><section class="panel"><h2 class="section-title">Boards right now</h2>${tablesGrid(true)}</section></div>`;
   if (s.watchTable) return `<div class="row" style="margin-bottom:12px"><button class="btn" data-act="watch" data-n="">← Back</button><span class="muted">Watching table ${s.watchTable.n}</span></div>${tableView(s.watchTable, false)}`;
   return waitingView();
 }
@@ -681,125 +710,92 @@ function updateTimers() {
   });
 }
 
+// Each game's screen lives in /public/games/<id>.js and exports:
+//   turnText(ctx), render(ctx), actions, afterRender(ctx, freshEvents)
+const gameScreens = {};
+async function loadGame(id) {
+  if (!gameScreens[id]) gameScreens[id] = await import(`./games/${id}.js`);
+  return gameScreens[id];
+}
+
+function gameCtx(t, seated) {
+  const s = room.state;
+  ui.game[s.settings.game] = ui.game[s.settings.game] || {};
+  return {
+    s, t, g: t.game, seated, you: s.you, esc, avatar, name, P, toast, beep, ordinal,
+    ui: ui.game[s.settings.game],
+    send: (msg) => room.send(msg),
+    rerender: () => renderRoom(),
+    cardSVG, backSrc, BACK_COLORS,
+    backColor: BACK_COLORS[s.settings.cardBack],
+    backImg: backSrc(s.settings.cardBack),
+    fly,
+    el: (sel) => app.querySelector(sel),
+    paused: s.paused,
+    names: (text) => esc(text).replace(/\{([0-9a-f]+)\}/g, (_, id) => `<b style="color:${esc(P(id)?.color || '#fff')}">${esc(name(id))}</b>`),
+  };
+}
+
 function tableView(t, seated) {
   const s = room.state;
-  const g = t.game;
-  const you = s.you;
-  const mine = seated && g.turn === you.id && !g.over && !s.paused;
-  const backColor = BACK_COLORS[s.settings.cardBack];
-  const others = g.players.filter((p) => p.id !== you.id);
-  if (mine) {
-    if (!g.canAsk.targets.includes(ui.selTarget)) ui.selTarget = g.canAsk.targets.length === 1 ? g.canAsk.targets[0] : null;
-    if (!g.canAsk.ranks.includes(ui.selRank)) ui.selRank = null;
+  const screen = gameScreens[s.settings.game];
+  if (!screen) {
+    loadGame(s.settings.game).then(() => renderRoom());
+    return '<p class="muted">Loading the game…</p>';
   }
-  const meRow = g.players.find((p) => p.id === you.id);
-  const turnText = g.over ? 'Table finished!' : s.paused ? 'Paused by the host' : mine ? 'Your turn: ask someone for a rank' : `${esc(name(g.turn))}'s turn`;
-  const log = g.log.map((l) => esc(l.text).replace(/\{([0-9a-f]+)\}/g, (_, id) => `<b style="color:${esc(P(id)?.color || '#fff')}">${esc(name(id))}</b>`));
-  const result = t.result && seated ? t.result.find((r) => r.id === you.id) : null;
-
+  const ctx = gameCtx(t, seated);
+  const result = t.result && seated ? t.result.find((r) => r.id === s.you.id) : null;
+  const turnText = t.game.over ? 'Table finished!' : s.paused ? 'Paused by the host' : screen.turnText(ctx);
+  const mine = turnText.startsWith('Your');
   return `<div class="stack" style="gap:18px">
     <div class="row" style="justify-content:space-between">
-      <div class="row"><h1 style="font-size:28px;font-style:italic">Go Fish</h1><span class="chip">Table ${t.n}</span></div>
-      <div class="turnbar ${mine ? 'mine' : ''}" role="status">${turnText}${!g.over && t.deadline ? ` · <span data-deadline="${t.deadline}">${timeLeft(t.deadline)}s</span>` : ''}</div>
+      <div class="row"><h1 style="font-size:28px;font-style:italic">${esc(s.settings.gameName)}</h1><span class="chip">${s.settings.game === 'bowling' ? 'Lane' : s.settings.game === 'connect4' || s.settings.game === 'battleship' ? 'Board' : 'Table'} ${t.n}</span></div>
+      <div class="turnbar ${mine ? 'mine' : ''}" role="status">${esc(turnText)}${!t.game.over && t.deadline && !s.paused ? ` · <span data-deadline="${t.deadline}">${timeLeft(t.deadline)}s</span>` : ''}</div>
     </div>
-    ${result ? `<div class="banner ${result.place === 1 ? 'teal' : 'violet'} row" style="justify-content:space-between"><div><h2 style="font-size:30px">${result.place === 1 ? 'You won your table!' : `You finished ${ordinal(result.place)}`}</h2><p style="margin-top:4px">${result.books} books${s.settings.format === 'points' ? ` · +${result.points} points` : ''}. Waiting for the other tables…</p></div></div>` : ''}
-    <section class="felt" style="--back-color:${backColor}">
-      <svg class="suit-pattern" aria-hidden="true" style="position:absolute;inset:0"><defs><pattern id="gfp" width="70" height="70" patternUnits="userSpaceOnUse" patternTransform="rotate(-12)"><path transform="translate(8 8) scale(.9)" d="M12 2L20 12L12 22L4 12Z" fill="#fff" fill-opacity=".07"/></pattern></defs><rect width="100%" height="100%" fill="url(#gfp)"/></svg>
-      <div class="grid" style="--min:220px">
-        ${(seated ? others : g.players).map((p) => {
-          const pl = P(p.id) || { name: name(p.id), color: '#888' };
-          const canTarget = mine && g.canAsk.targets.includes(p.id);
-          return `<div class="opp ${g.turn === p.id && !g.over ? 'turn' : ''} ${ui.selTarget === p.id && mine ? 'target' : ''}" data-seat="${p.id}">
-            <button class="opp-in" data-act="target" data-id="${p.id}" ${canTarget ? '' : 'disabled'} aria-pressed="${ui.selTarget === p.id}" aria-label="${esc(pl.name)}, ${p.cards} cards, ${p.books.length} books${canTarget ? '. Tap to ask them' : ''}">
-              ${avatar(pl, 46)}
-              <span style="flex:1;min-width:0"><span style="display:block;font-weight:900">${esc(pl.name)}</span><span style="font-size:13px;color:#BFEDE6">${p.cards} card${p.cards === 1 ? '' : 's'} · ${p.books.length} book${p.books.length === 1 ? '' : 's'}</span></span>
-              <span class="mini-backs" aria-hidden="true">${'<span></span>'.repeat(Math.min(p.cards, 8))}</span>
-            </button></div>`;
-        }).join('')}
-      </div>
-      <div class="pond-area">
-        <div class="pond" data-pond>
-          ${g.deck ? `<img src="${backSrc(s.settings.cardBack)}" alt="" width="96" height="137">` : '<div style="width:96px;height:137px;border-radius:10px;border:3px dashed rgba(255,255,255,.4)"></div>'}
-          <span class="chip dark">The pond · ${g.deck} card${g.deck === 1 ? '' : 's'}</span>
-        </div>
-        <div class="talk"><div class="label">TABLE TALK</div>${log.length ? log.map((l) => `<div>${l}</div>`).join('') : '<div>Cards are dealt. Good luck!</div>'}</div>
-        ${seated ? `<div class="bookbox" data-seat="${you.id}"><div class="label">YOUR BOOKS · ${meRow.books.length}</div><div class="books">${meRow.books.map((r) => `<span class="book">${esc(r)}</span>`).join('') || '<span style="font-size:13px;color:#BFEDE6">None yet</span>'}</div></div>` : ''}
-      </div>
-    </section>
-    ${seated ? `<section class="glow"><div class="panel">
-      <div class="row" style="justify-content:space-between"><h2 style="font-size:24px">Your hand</h2><span class="muted" style="font-size:14px">${mine ? 'Tap a card, then a player' : g.over ? '' : 'Wait for your turn'}</span></div>
-      <div class="hand" data-hand>${(g.hand || []).map((c) => `<button class="card${ui.lastHand.includes(c) ? '' : ' dealt'}" data-act="rank" data-rank="${esc(rankOf(c))}" ${mine ? '' : 'disabled'} aria-pressed="${mine && ui.selRank === rankOf(c)}" aria-label="${esc(cardName(c))}">${cardSVG(c)}</button>`).join('') || '<p class="muted">No cards in your hand.</p>'}</div>
-      ${mine ? (g.canAsk.targets.length ? `<div class="askbar">
-          <span class="word">Ask</span><span class="chip" style="font-size:15px;padding:10px 16px">${ui.selTarget ? esc(name(ui.selTarget)) : 'pick a player'}</span>
-          <span class="word">for</span><span class="rank">${ui.selRank ? esc({ A: 'Aces', J: 'Jacks', Q: 'Queens', K: 'Kings' }[ui.selRank] || ui.selRank + 's') : '?'}</span>
-          <span class="spacer"></span>
-          <button class="btn primary big" data-act="ask" ${ui.selTarget && ui.selRank ? '' : 'disabled'}>Ask!</button></div>`
-        : `<div class="askbar"><span class="word">Nobody else has cards.</span><span class="spacer"></span><button class="btn primary big" data-act="draw">Draw from the pond</button></div>`) : ''}
-    </div></section>` : ''}
+    ${result ? `<div class="banner ${result.place === 1 ? 'teal' : 'violet'}"><h2 style="font-size:30px">${result.place === 1 ? 'You won!' : `You finished ${ordinal(result.place)}`}</h2><p style="margin-top:4px">${esc(result.stat)}${s.settings.format === 'points' ? ` · +${result.points} points` : ''}. ${s.tables.every((x) => x.over) ? '' : 'Waiting for the other tables…'}</p></div>` : ''}
+    ${screen.render(ctx)}
   </div>`;
 }
 
-function cardName(c) {
-  const r = { A: 'Ace', J: 'Jack', Q: 'Queen', K: 'King' }[rankOf(c)] || rankOf(c);
-  return `${r} of ${{ h: 'hearts', d: 'diamonds', c: 'clubs', s: 'spades' }[c.slice(-1)]}`;
+// Game buttons use data-act="g:name"; they go to the current game's actions.
+function gameAction(name, data, el) {
+  const s = room?.state;
+  const screen = s && gameScreens[s.settings.game];
+  const t = s && (s.myTable || s.watchTable);
+  if (!screen || !t || !screen.actions?.[name]) return;
+  screen.actions[name](data, el, gameCtx(t, !!s.myTable));
 }
 
-actions.rank = (d) => { ui.selRank = d.rank; renderRoom(); };
-actions.target = (d) => { ui.selTarget = d.id; renderRoom(); };
-actions.ask = () => {
-  if (!ui.selTarget || !ui.selRank) return;
-  room.send({ t: 'ask', target: ui.selTarget, rank: ui.selRank });
-  ui.selRank = null;
-};
-actions.draw = () => room.send({ t: 'draw' });
-
-// Animations: cards flying between players and from the pond.
+// After each render: let the game animate what just happened.
 function afterRender() {
   const s = room.state;
   const t = s.myTable || s.watchTable;
-  if (!t) { ui.lastHand = []; return; }
+  const screen = gameScreens[s.settings.game];
+  if (!t || !screen) return;
   const g = t.game;
-  const key = `${s.round}:${t.n}`;
+  const key = `${s.round}:${t.n}:${s.myTable ? 'play' : 'watch'}`;
   const last = ui.lastSeq[key];
   ui.lastSeq[key] = g.seq;
-  ui.lastHand = g.hand ? g.hand.slice() : [];
-  if (last == null) return;
-  const fresh = g.events.filter((e) => e.seq > last);
-  let delay = 0;
-  for (const e of fresh) {
-    if (e.kind === 'gave') {
-      for (let i = 0; i < e.count; i++) fly(seatEl(e.from), seatEl(e.to), delay + i * 90);
-      delay += 250;
-    } else if (e.kind === 'draw' || e.kind === 'refill') {
-      fly(app.querySelector('[data-pond]'), seatEl(e.player), delay);
-      delay += 250;
-    } else if (e.kind === 'book' && e.player === s.you?.id) {
-      app.querySelector('.books .book:last-child')?.classList.add('new');
-    }
-  }
+  const fresh = last == null ? [] : (g.events || []).filter((e) => e.seq > last);
+  screen.afterRender?.(gameCtx(t, !!s.myTable), fresh, last == null);
 }
 
-function seatEl(id) {
-  if (id === room.state.you?.id) return app.querySelector('[data-hand]') || app.querySelector(`[data-seat="${id}"]`);
-  return app.querySelector(`[data-seat="${id}"]`);
-}
-
-function fly(from, to, delay = 0) {
+// A card (or anything) flying from one element to another.
+function fly(from, to, delay = 0, html = null) {
   if (!from || !to || matchMedia('(prefers-reduced-motion: reduce)').matches) return;
   const a = from.getBoundingClientRect();
   const b = to.getBoundingClientRect();
-  const img = document.createElement('img');
-  img.src = backSrc(room.state.settings.cardBack);
-  img.className = 'flying';
-  img.alt = '';
-  img.style.left = a.left + a.width / 2 - 30 + 'px';
-  img.style.top = a.top + a.height / 2 - 43 + 'px';
-  document.body.appendChild(img);
+  const el = document.createElement(html ? 'div' : 'img');
+  if (html) el.innerHTML = html; else { el.src = backSrc(room.state.settings.cardBack); el.alt = ''; }
+  el.className = 'flying';
+  el.style.left = a.left + a.width / 2 - 30 + 'px';
+  el.style.top = a.top + a.height / 2 - 43 + 'px';
+  document.body.appendChild(el);
   setTimeout(() => {
-    img.style.transform = `translate(${b.left + b.width / 2 - (a.left + a.width / 2)}px, ${b.top + b.height / 2 - (a.top + a.height / 2)}px) rotate(12deg) scale(.8)`;
-    img.style.opacity = '0.2';
+    el.style.transform = `translate(${b.left + b.width / 2 - (a.left + a.width / 2)}px, ${b.top + b.height / 2 - (a.top + a.height / 2)}px) rotate(12deg) scale(.85)`;
+    el.style.opacity = '0.25';
   }, 30 + delay);
-  setTimeout(() => img.remove(), 750 + delay);
+  setTimeout(() => el.remove(), 750 + delay);
 }
 
 // ---------- waiting room / spectators ----------
@@ -850,8 +846,10 @@ function dashboardView() {
     <div class="row">
       <button class="btn" data-act="pause">${s.paused ? 'Resume event' : 'Pause event'}</button>
       <button class="btn ${s.locked ? 'gold' : ''}" data-act="lock">${s.locked ? 'Room locked · Unlock' : 'Lock room'}</button>
-      <button class="btn danger" data-act="endEvent">End event</button>
+      ${s.wrapping ? '<span class="chip gold">Wrapping up</span>' : '<button class="btn" data-act="wrap">Wrap up event</button>'}
+      <button class="btn danger" data-act="endEvent">End now</button>
     </div>
+    ${announceBox()}
     <div class="grid" style="--min:180px">
       ${stat('Round', `${s.round}${s.settings.format === 'points' ? ' of ' + s.settings.rounds : ''}`, 'var(--teal)')}
       ${stat('Playing', `${playing} at ${s.tables.length} table${s.tables.length === 1 ? '' : 's'}`, 'var(--blue)')}
@@ -862,7 +860,7 @@ function dashboardView() {
       <div style="flex:999 1 560px;min-width:0;--min:260px" class="grid">
         ${s.tables.map((t) => `<div class="glow"><div class="panel stack" style="gap:10px">
           <div class="row" style="justify-content:space-between"><h3 style="font-size:22px">Table ${t.n}</h3><span class="tag">${t.over ? 'Finished' : 'Playing'}</span></div>
-          ${t.players.map((p) => { const pl = P(p.id); const r = t.result?.find((x) => x.id === p.id); return `<div class="row" style="gap:10px;font-size:14px">${avatar(pl, 30)}<span style="flex:1">${esc(name(p.id))}${t.turn === p.id && !t.over ? ' · <span style="color:#FFB547">turn</span>' : ''}</span><span class="muted" style="font-size:12px">${r ? (r.place === 1 ? 'Winner' : ordinal(r.place)) : pl && !pl.connected ? '<span style="color:#FFB547">Away</span>' : `${p.books} book${p.books === 1 ? '' : 's'}`}</span></div>`; }).join('')}
+          ${t.players.map((p) => { const pl = P(p.id); const r = t.result?.find((x) => x.id === p.id); return `<div class="row" style="gap:10px;font-size:14px">${avatar(pl, 30)}<span style="flex:1">${esc(name(p.id))}${t.turn === p.id && !t.over ? ' · <span style="color:#FFB547">turn</span>' : ''}</span><span class="muted" style="font-size:12px">${r ? (r.place === 1 ? 'Winner' : ordinal(r.place)) : pl && !pl.connected ? '<span style="color:#FFB547">Away</span>' : esc(p.note || '')}</span></div>`; }).join('')}
           <div class="timer" style="background:var(--bg)"><i style="width:${t.progress}%;background:var(--teal)"></i></div>
         </div></div>`).join('')}
       </div>
