@@ -600,12 +600,13 @@ function renderRoom() {
 
   let body;
   if (s.phase === 'lobby') body = lobbyView();
+  else if (s.phase !== 'round' && heldTable()) body = tableView(s.myTable, true);
   else if (s.phase === 'round') body = roundView();
   else if (s.phase === 'between') body = betweenView();
   else body = finishedView();
 
   const saved = store.get(s.code);
-  const hostTabs = you.isHost && s.phase === 'round' && s.myTable
+  const hostTabs = you.isHost && s.phase === 'round' && activeTable()
     ? `<div class="row"><button class="btn ${ui.tab === 'table' ? 'blue' : ''}" data-act="tab" data-tab="table">My table</button><button class="btn ${ui.tab === 'dash' ? 'blue' : ''}" data-act="tab" data-tab="dash">Host dashboard</button></div>` : '';
   const bar = s.announcement ? `<div class="announce" role="status"><span class="tagline">HOST</span><span>${esc(s.announcement.text)}</span></div>` : '';
   const wrapNote = s.wrapping && s.phase === 'round' ? '<div class="error" style="background:#3A2A14;color:#FFD9A0;margin-bottom:14px">The host is wrapping up: finish your game for the final scores. No new rounds will start.</div>' : '';
@@ -816,11 +817,26 @@ actions.planAuto = () => {
 };
 
 // ---------- during a round ----------
+// A finished game stays on screen (so its last move can play out) until the
+// player presses "Back to lobby".
+const tableKey = () => `${room.state.round}:${room.state.myTable?.n}`;
+ui.leftTable = ui.leftTable || {};
+function heldTable() {
+  const t = room.state.myTable;
+  return !!(t && t.game.over && !ui.leftTable[tableKey()]);
+}
+function activeTable() {
+  const t = room.state.myTable;
+  return t && (!t.game.over || heldTable()) ? t : null;
+}
+actions.backToLobby = () => { ui.leftTable[tableKey()] = true; ui.tab = 'table'; renderRoom(); scrollTo(0, 0); };
+
 function roundView() {
   const s = room.state;
   const you = s.you;
-  if (you.isHost && (!s.myTable || ui.tab === 'dash')) return dashboardView();
-  if (s.myTable) return tableView(s.myTable, true);
+  const mine = activeTable();
+  if (you.isHost && (!mine || ui.tab === 'dash')) return dashboardView();
+  if (mine) return tableView(mine, true);
   if (you.bye && !s.watchTable) return `<div class="stack"><section class="banner violet"><div style="font-size:13px;letter-spacing:1.5px;opacity:.92">BYE ROUND</div><h1 style="font-size:clamp(28px,5vw,38px);margin-top:6px">You have a bye this round.</h1><p style="margin-top:8px">There was an odd number of players, so you sit this one out${s.settings.format === 'elim' ? ' and move on to the next round automatically' : ''}. You'll be back in next round.</p></section><section class="panel"><h2 class="section-title">Boards right now</h2>${tablesGrid(true)}</section></div>`;
   if (s.watchTable) return `<div class="row" style="margin-bottom:12px"><button class="btn" data-act="watch" data-n="">← Back</button><span class="muted">Watching table ${s.watchTable.n}</span></div>${tableView(s.watchTable, false)}`;
   return waitingView();
@@ -877,16 +893,36 @@ function tableView(t, seated) {
     return '<p class="muted">Loading the game…</p>';
   }
   const ctx = gameCtx(t, seated);
-  const result = t.result && seated ? t.result.find((r) => r.id === s.you.id) : null;
-  const turnText = t.game.over ? 'Table finished!' : s.paused ? 'Paused by the host' : screen.turnText(ctx);
+  // While the game's last move is still animating, hold back the result.
+  const busy = !!screen.busy?.(ctx);
+  const result = t.result && seated && !busy ? t.result.find((r) => r.id === s.you.id) : null;
+  const turnText = t.game.over && !busy ? 'Game over!' : s.paused ? 'Paused by the host' : t.game.over ? 'Last throw…' : screen.turnText(ctx);
   const mine = turnText.startsWith('Your');
   return `<div class="stack" style="gap:18px">
     <div class="row" style="justify-content:space-between">
       <div class="row"><h1 style="font-size:28px;font-style:italic">${esc(s.settings.gameName)}</h1><span class="chip">${s.settings.game === 'bowling' ? 'Lane' : s.settings.game === 'connect4' || s.settings.game === 'battleship' ? 'Board' : 'Table'} ${t.n}</span></div>
       <div class="turnbar ${mine ? 'mine' : ''}" role="status">${esc(turnText)}${!t.game.over && t.deadline && !s.paused ? ` · <span data-deadline="${t.deadline}">${timeLeft(t.deadline)}s</span>` : ''}</div>
     </div>
-    ${result ? `<div class="banner ${result.place === 1 ? 'teal' : 'violet'}"><h2 style="font-size:30px">${result.place === 1 ? 'You won!' : `You finished ${ordinal(result.place)}`}</h2><p style="margin-top:4px">${esc(result.stat)}${s.settings.format === 'points' ? ` · +${result.points} points` : ''}. ${s.tables.every((x) => x.over) ? '' : 'Waiting for the other tables…'}</p></div>` : ''}
+    ${result ? resultBanner(t, result, ctx, screen) : ''}
     ${screen.render(ctx)}
+  </div>`;
+}
+
+function resultBanner(t, result, ctx, screen) {
+  const s = room.state;
+  const solo = t.ids.length === 1;
+  const title = solo ? 'Game over!' : result.place === 1 ? 'You won!' : `You finished ${ordinal(result.place)}`;
+  const big = screen.finalScore?.(ctx);
+  const others = s.phase === 'round' && !s.tables.every((x) => x.over);
+  return `<div class="banner ${result.place === 1 ? 'teal' : 'violet'} final-banner">
+    <div class="row" style="justify-content:space-between;align-items:center;gap:16px">
+      <div class="row" style="gap:18px;align-items:center">
+        ${big != null ? `<div class="final-score"><span>FINAL SCORE</span><b>${esc(String(big))}</b></div>` : ''}
+        <div><h2 style="font-size:30px">${title}</h2>
+        <p style="margin-top:4px">${big != null ? '' : esc(result.stat) + '. '}${s.settings.format === 'points' && !solo ? `+${result.points} points. ` : ''}${others ? 'Other tables are still playing.' : ''}</p></div>
+      </div>
+      <button class="btn big" style="background:#fff;color:#1B1440" data-act="backToLobby">Back to lobby</button>
+    </div>
   </div>`;
 }
 

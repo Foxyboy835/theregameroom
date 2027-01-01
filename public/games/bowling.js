@@ -56,6 +56,12 @@ const hw = (y) => 200 - y * 125;
 const toSvg = (x, y) => [300 + x * hw(y), 600 - y * 452];
 const END = 1.16; // back of the pin deck
 
+// The room screen waits for this before showing the result.
+// Busy while a throw is animating, or when a throw has arrived that hasn't been played yet.
+export const busy = (ctx) => !!ctx.ui.animating
+  || (ctx.ui.shownSeq != null && (ctx.g.events || []).some((e) => e.kind === 'throw' && e.seq > ctx.ui.shownSeq));
+export const finalScore = (ctx) => ctx.g.players.find((p) => p.id === ctx.you.id)?.score ?? null;
+
 export function turnText(ctx) {
   if (mine(ctx)) return 'Your throw: swipe the ball up the lane';
   return `${ctx.name(ctx.g.turn)} is up`;
@@ -347,6 +353,14 @@ function playThrow(ctx, e, before, next) {
   Object.assign(box.style, { left: r.left + 'px', top: r.top + 'px', width: r.width + 'px', height: r.height + 'px' });
   box.innerHTML = laneSVG(ctx.g.pins, before, { ball: false });
   document.body.appendChild(box);
+  // Keep the overlay on top of the lane even if the page shifts under it.
+  const follow = () => {
+    if (!box.isConnected) return;
+    const lr = ctx.el('[data-lane]')?.getBoundingClientRect();
+    if (lr) Object.assign(box.style, { left: lr.left + 'px', top: lr.top + 'px', width: lr.width + 'px', height: lr.height + 'px' });
+    requestAnimationFrame(follow);
+  };
+  requestAnimationFrame(follow);
   const svg = box.querySelector('svg');
   const ns = 'http://www.w3.org/2000/svg';
   const ball = document.createElementNS(ns, 'circle');
@@ -413,9 +427,10 @@ export function afterRender(ctx, fresh, first) {
       const next = i + 1 < throws.length ? racks[i + 1] : g.over ? null : g.standing.slice();
       chain = chain.then(() => playThrow(ctx, e, racks[i], next));
     });
-    chain.then(() => { ui.animating = false; ui.prevStanding = g.standing.slice(); ctx.rerender(); });
+    const upTo = Math.max(...throws.map((e) => e.seq));
+    chain.then(() => { ui.animating = false; ui.shownSeq = Math.max(ui.shownSeq ?? 0, upTo); ui.prevStanding = g.standing.slice(); ctx.rerender(); });
     return;
   }
-  if (!ui.animating) ui.prevStanding = g.standing.slice();
+  if (!ui.animating) { ui.prevStanding = g.standing.slice(); if (!throws.length) ui.shownSeq = g.seq; }
   attachSwipe(ctx);
 }
