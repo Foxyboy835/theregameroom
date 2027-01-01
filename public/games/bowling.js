@@ -20,10 +20,10 @@ export function turnText(ctx) {
   return `${ctx.name(ctx.g.turn)} is up`;
 }
 
+const pinSpot = (px, pz) => { const y = 1 + pz * 0.07; return [...toSvg(px, y), hw(y) / 200 * 1.35]; };
+
 function pinSVG(px, pz, cls = '') {
-  const y = 1 + pz * 0.07;
-  const [sx, sy] = toSvg(px, y);
-  const k = hw(y) / 200 * 1.35;
+  const [sx, sy, k] = pinSpot(px, pz);
   // Outer group places the pin; the inner one can be animated by CSS.
   return `<g transform="translate(${sx.toFixed(1)} ${sy.toFixed(1)}) scale(${k.toFixed(3)})"><g class="bw-pin ${cls}"><ellipse cx="0" cy="12" rx="9" ry="3" fill="#000" opacity=".35"/><path d="M0 -16 C6 -16 6 -8 4 -4 C8 2 9 8 6 12 L-6 12 C-9 8 -8 2 -4 -4 C-6 -8 -6 -16 0 -16Z" fill="#fff"/><rect x="-4" y="-9" width="8" height="2.5" fill="#E23B4E"/></g></g>`;
 }
@@ -159,8 +159,95 @@ function attachSwipe(ctx) {
   svg.addEventListener('pointercancel', () => { pts = null; ball.removeAttribute('transform'); });
 }
 
+// The pinsetter, like a real alley: the sweep bar drops in front of the pins,
+// the setter table comes down and lifts any pins still standing, the bar
+// sweeps the fallen pins (the "deadwood") into the pit, then the table puts the
+// standing pins back. After a strike or the end of a frame, everything is swept
+// and the table lowers a fresh rack.
+const ease = (k) => (k < 0.5 ? 2 * k * k : 1 - (-2 * k + 2) ** 2 / 2);
+function pinsetter(svg, pins, deck, left, next) {
+  const ns = 'http://www.w3.org/2000/svg';
+  const same = next.every((st, i) => st === left[i]) && left.some(Boolean);
+  // Pins on the deck now: the ones standing, and the fallen ones lying down.
+  // (`deck` is what this ball faced; pins swept after an earlier ball aren't there.)
+  const fallen = pins.map((p, i) => i).filter((i) => deck[i] && (same ? !left[i] : true));
+  const keep = same ? pins.map((p, i) => i).filter((i) => left[i]) : [];
+  const fresh = same ? [] : pins.map((p, i) => i).filter((i) => next[i]);
+  const order = (ids) => ids.slice().sort((a, b) => pins[b][1] - pins[a][1]);
+  // Start from a bare lane, then draw every moving part on top.
+  const bare = document.createElement('div');
+  bare.innerHTML = laneSVG(pins, Array(10).fill(false), { ball: false });
+  svg.replaceChildren(...bare.firstElementChild.childNodes);
+  const add = (html) => { const g = document.createElementNS(ns, 'g'); g.innerHTML = html; svg.appendChild(g); return g; };
+  const dead = order(fallen).map((i) => {
+    const wasUp = left[i];
+    const g = add(pinSVG(pins[i][0], pins[i][1], wasUp ? '' : 'lying'));
+    return { g, sy: pinSpot(pins[i][0], pins[i][1])[1] };
+  });
+  const kept = add(order(keep).map((i) => pinSVG(pins[i][0], pins[i][1])).join(''));
+  const rack = add(order(fresh).map((i) => pinSVG(pins[i][0], pins[i][1])).join(''));
+  rack.style.opacity = '0';
+  const [bl] = toSvg(-1.05, 0.93); const [br] = toSvg(1.05, 0.93);
+  const GUARD = 128;
+  const bar = add(`<rect x="${bl}" y="-6" width="${br - bl}" height="12" rx="6" fill="#FF4DB8"/><rect x="${bl}" y="-2" width="${br - bl}" height="3" fill="#FFD6F0"/>`);
+  bar.setAttribute('filter', 'drop-shadow(0 0 6px #FF4DB8)');
+  const grips = pins.map((p) => { const [sx, sy] = pinSpot(p[0], p[1]); return `<circle class="bw-grip" cx="${sx.toFixed(1)}" cy="${(sy - 4).toFixed(1)}" r="11"/>`; }).join('');
+  const table = add(`<rect x="196" y="-34" width="208" height="160" rx="16" fill="#1B0F2E" fill-opacity=".62" stroke="#3FE0D0" stroke-width="3"/>
+    <rect x="196" y="-34" width="208" height="14" rx="7" fill="#3FE0D0" opacity=".35"/>
+    <line x1="212" y1="118" x2="388" y2="118" stroke="#3FE0D0" stroke-width="2" stroke-dasharray="6 6" opacity=".6"/>${grips}`);
+  const gripEls = [...table.querySelectorAll('.bw-grip')];
+  const gripOn = (ids, on) => gripEls.forEach((c, i) => c.classList.toggle('on', on && ids.includes(i)));
+  // Timeline pieces: [start ms, end ms, fn(k 0..1)].
+  const UP = -190; const HOLD = -80;
+  const steps = [];
+  let t = 0;
+  const at = (ms, fn, len = 0) => { steps.push([t, t + len, fn]); t += ms; };
+  const setTable = (y) => table.setAttribute('transform', `translate(0 ${y.toFixed(1)})`);
+  const setBar = (y, o = 1) => { bar.setAttribute('transform', `translate(0 ${y.toFixed(1)})`); bar.style.opacity = o; };
+  setTable(UP); setBar(GUARD, 0);
+  at(260, (k) => setBar(GUARD, k), 260); // guard bar drops
+  if (same) {
+    at(420, (k) => setTable(UP + (0 - UP) * ease(k)), 420); // table comes down
+    at(220, () => gripOn(keep, true)); // grabs the standing pins
+    at(380, (k) => { const y = HOLD * ease(k); setTable(y); kept.setAttribute('transform', `translate(0 ${y.toFixed(1)})`); }, 380); // lifts them
+  }
+  at(650, (k) => { // sweep the deadwood into the pit
+    const y = GUARD + (-60 - GUARD) * ease(k);
+    setBar(y);
+    for (const d of dead) {
+      const push = Math.min(0, y - d.sy - 10);
+      d.g.setAttribute('transform', `translate(0 ${push.toFixed(1)})`);
+      d.g.style.opacity = String(Math.max(0, Math.min(1, (d.sy + push + 10) / 40)));
+    }
+  }, 650);
+  at(300, (k) => setBar(-60 + (GUARD + 60) * ease(k), k < 0.5 ? 1 - k * 2 : (k - 0.5) * 2), 300); // bar comes back
+  if (same) {
+    at(380, (k) => { const y = HOLD - HOLD * ease(k); setTable(y); kept.setAttribute('transform', `translate(0 ${y.toFixed(1)})`); }, 380); // sets them back down
+    at(180, () => gripOn(keep, false));
+  } else {
+    at(460, (k) => { setTable(UP + (0 - UP) * ease(k)); rack.style.opacity = k > 0.9 ? '1' : '0'; }, 460); // new rack comes down
+    at(200, () => { rack.style.opacity = '1'; gripOn(fresh, true); });
+    at(160, () => gripOn(fresh, false));
+  }
+  at(420, (k) => { setTable(UP * ease(k)); setBar(GUARD, 1 - k); }, 420); // table and bar go back up
+  const total = t;
+  return new Promise((done) => {
+    const t0 = performance.now();
+    const fired = new Set();
+    const frame = (now) => {
+      const el = now - t0;
+      steps.forEach(([a, b, fn], i) => {
+        if (b === a) { if (el >= a && !fired.has(i)) { fired.add(i); fn(1); } return; }
+        if (el >= a && !fired.has(i)) { fn(Math.min(1, (el - a) / (b - a))); if (el >= b) fired.add(i); }
+      });
+      if (el < total) requestAnimationFrame(frame); else done();
+    };
+    requestAnimationFrame(frame);
+  });
+}
+
 // Plays a throw on top of the lane so new state arriving doesn't cut it short.
-function playThrow(ctx, e, before) {
+function playThrow(ctx, e, before, next) {
   const lane = ctx.el('[data-lane]');
   if (!lane) return Promise.resolve();
   const r = lane.getBoundingClientRect();
@@ -205,7 +292,12 @@ function playThrow(ctx, e, before) {
         c.textContent = `${e.count} pin${e.count === 1 ? '' : 's'}`;
         box.appendChild(c);
       }
-      setTimeout(() => { box.remove(); done(); }, reduce ? 600 : call ? 1900 : 1200);
+      const left = before.map((st, idx) => st && !e.down.includes(idx));
+      setTimeout(() => {
+        if (reduce || !next) { box.remove(); done(); return; }
+        box.querySelectorAll('.bw-call').forEach((el) => el.remove());
+        pinsetter(box.querySelector('svg'), ctx.g.pins, before, left, next).then(() => { box.remove(); done(); });
+      }, reduce ? 600 : call ? 1700 : 1000);
     };
     requestAnimationFrame(step);
   });
@@ -217,12 +309,16 @@ export function afterRender(ctx, fresh, first) {
   if (throws.length && !first) {
     let before = ui.prevStanding || Array(10).fill(true);
     ui.animating = true;
-    let chain = Promise.resolve();
-    for (const e of throws) {
+    const racks = throws.map((e) => {
       const rack = e.ball === 1 || before.every((s) => !s) ? Array(10).fill(true) : before;
-      chain = chain.then(() => playThrow(ctx, e, rack));
       before = rack.map((s, i) => s && !e.down.includes(i));
-    }
+      return rack;
+    });
+    let chain = Promise.resolve();
+    throws.forEach((e, i) => {
+      const next = i + 1 < throws.length ? racks[i + 1] : g.over ? null : g.standing.slice();
+      chain = chain.then(() => playThrow(ctx, e, racks[i], next));
+    });
     chain.then(() => { ui.animating = false; ui.prevStanding = g.standing.slice(); ctx.rerender(); });
     return;
   }

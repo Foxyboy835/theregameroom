@@ -255,8 +255,11 @@ label.field { display: flex; flex-direction: column; gap: 6px; font-size: 13px; 
 .bw-lane[data-can] svg { cursor: grab; }
 .bw-hint { position: absolute; left: 50%; bottom: 12%; transform: translateX(-50%); padding: 8px 14px; border-radius: 99px; background: rgba(0, 0, 0, 0.6); font-size: 13px; white-space: nowrap; pointer-events: none; }
 .bw-overlay { position: fixed; z-index: 35; border-radius: 28px; overflow: hidden; pointer-events: none; }
-.bw-pin.fall { animation: pinfall 0.7s ease-in forwards; transform-box: fill-box; }
-@keyframes pinfall { to { opacity: 0; transform: translateY(-30px) rotate(70deg); } }
+.bw-pin.fall { animation: pinfall 0.7s ease-in forwards; transform-box: fill-box; transform-origin: 50% 85%; }
+.bw-pin.lying { transform-box: fill-box; transform-origin: 50% 85%; transform: translateY(-14px) rotate(78deg); opacity: 0.9; }
+@keyframes pinfall { to { opacity: 0.9; transform: translateY(-14px) rotate(78deg); } }
+.bw-grip { fill: none; stroke: #3FE0D0; stroke-width: 2.5; opacity: 0.75; transition: fill 0.15s, stroke 0.15s; }
+.bw-grip.on { fill: rgba(255, 77, 184, 0.45); stroke: #FF4DB8; opacity: 1; }
 .bw-call { position: absolute; left: 0; right: 0; top: 24%; text-align: center; font-family: Monoton, var(--display); font-size: clamp(40px, 9vw, 78px); line-height: 1; transform: rotate(-6deg); animation: pop 0.5s ease; }
 .bw-call.small { font-family: 'Press Start 2P', monospace; font-size: 20px; color: #FFF6C8; text-shadow: 0 0 10px #FF4DB8; transform: none; }
 
