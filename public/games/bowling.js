@@ -76,7 +76,7 @@ const quad = (x0, x1, y0, y1, attrs) => {
   return `<polygon points="${[a, b, c, d].map((q) => q.map((v) => v.toFixed(1)).join(',')).join(' ')}" ${attrs}/>`;
 };
 const seeded = (n) => { const v = Math.sin(n * 127.1 + 311.7) * 43758.5453; return v - Math.floor(v); };
-const BOARD_COLORS = ['#FFD21A', '#FFC50C', '#FAB905', '#FFDB3C', '#FFCB14'];
+const BOARD_COLORS = ['#E8B77A', '#DEA866', '#E4B070', '#EDC189', '#DBA25F'];
 function planks(x0, x1, boards, seed, dim = 0) {
   let out = '';
   const w = (x1 - x0) / boards;
@@ -87,49 +87,51 @@ function planks(x0, x1, boards, seed, dim = 0) {
     for (let k = 0; k < 2; k++) {
       if (seeded(seed + i * 7 + k) < 0.45) continue;
       const y0 = seeded(seed + i * 13 + k * 5) * 0.9; const len = 0.08 + seeded(seed + i * 3 + k) * 0.3;
-      out += quad(a, b, y0, Math.min(END, y0 + len), `fill="${seeded(seed + i + k) < 0.5 ? '#F29A14' : '#F4AC12'}"`);
+      out += quad(a, b, y0, Math.min(END, y0 + len), `fill="${seeded(seed + i + k) < 0.5 ? '#C98B4C' : '#D39754'}"`);
     }
   }
-  if (dim) out += quad(x0, x1, 0, END, `fill="#5A3A00" opacity="${dim}"`);
+  if (dim) out += quad(x0, x1, 0, END, `fill="#0E1440" opacity="${dim}"`);
   return out;
 }
 function side(sign) {
   const m = (a, b) => (sign < 0 ? [-b, -a] : [a, b]);
   const q = (a, b, attrs) => { const [x0, x1] = m(a, b); return quad(x0, x1, 0, END, attrs); };
   return q(1, 1.14, 'fill="url(#bwgutter)"') // our gutter
-    + q(1.14, 1.22, 'fill="#F26B2A"') // orange trim on the gutter wall
-    + q(1.22, 1.5, 'fill="#A9ECE1"') // divider cap
-    + q(1.5, 1.62, 'fill="#8FD8CB"')
-    + q(1.62, 1.7, 'fill="#F26B2A"')
-    + q(1.7, 1.86, 'fill="#6CC1B3"') // neighbour's gutter
-    + (() => { const [x0, x1] = m(1.86, 3.86); return planks(x0, x1, 20, sign < 0 ? 40 : 80, 0.1); })();
+    + q(1.14, 1.22, 'fill="#E23B3B"') // red trim on the gutter wall
+    + q(1.22, 1.5, 'fill="#1E2C78"') // divider cap
+    + q(1.33, 1.39, 'fill="#FFFFFF" opacity=".85"') // white pinstripe
+    + q(1.5, 1.62, 'fill="#16215C"')
+    + q(1.62, 1.7, 'fill="#E23B3B"')
+    + q(1.7, 1.86, 'fill="#2452C8"') // neighbour's gutter
+    + (() => { const [x0, x1] = m(1.86, 3.86); return planks(x0, x1, 20, sign < 0 ? 40 : 80, 0.28); })();
 }
 
 export function laneSVG(pins, standing, { ball = true, fallen = [] } = {}) {
   const top = toSvg(0, END)[1];
-  const open = (c) => { const [l] = toSvg(c - 1.2, END); const [r] = toSvg(c + 1.2, END); return `<rect x="${l.toFixed(1)}" y="${top - 38}" width="${(r - l).toFixed(1)}" height="38" fill="#1C302E"/>`; };
+  const open = (c) => { const [l] = toSvg(c - 1.2, END); const [r] = toSvg(c + 1.2, END); return `<rect x="${l.toFixed(1)}" y="${top - 38}" width="${(r - l).toFixed(1)}" height="38" fill="#070A22"/>`; };
   const [ol] = toSvg(-1.5, END); const [or] = toSvg(1.5, END);
   const arrows = [-0.6, -0.4, -0.2, 0, 0.2, 0.4, 0.6].map((x) => {
     const [sx, sy] = toSvg(x, 0.42 - Math.abs(x) * 0.13); const k = hw(0.4) / 200;
-    return `<polygon points="${(sx - 6 * k).toFixed(1)},${(sy + 5).toFixed(1)} ${sx.toFixed(1)},${(sy - 6).toFixed(1)} ${(sx + 6 * k).toFixed(1)},${(sy + 5).toFixed(1)}" fill="#111"/>`;
+    return `<polygon points="${(sx - 6 * k).toFixed(1)},${(sy + 5).toFixed(1)} ${sx.toFixed(1)},${(sy - 6).toFixed(1)} ${(sx + 6 * k).toFixed(1)},${(sy + 5).toFixed(1)}" fill="#C8202F"/>`;
   }).join('');
-  const dots = [-0.5, -0.25, 0, 0.25, 0.5].map((x) => { const [sx, sy] = toSvg(x, 0.14); return `<circle cx="${sx.toFixed(1)}" cy="${sy.toFixed(1)}" r="2.6" fill="#111"/>`; }).join('');
+  const dots = [-0.5, -0.25, 0, 0.25, 0.5].map((x) => { const [sx, sy] = toSvg(x, 0.14); return `<circle cx="${sx.toFixed(1)}" cy="${sy.toFixed(1)}" r="2.6" fill="#1E2C78"/>`; }).join('');
   const [fl] = toSvg(-1, 0); const [fr] = toSvg(1, 0);
   const order = pins.map((p, i) => i).sort((a, b) => pins[b][1] - pins[a][1]); // draw back rows first
   return `<svg viewBox="0 0 600 640" preserveAspectRatio="xMidYMid meet" class="bw-svg" aria-hidden="true">
     <defs>
-      <linearGradient id="bwgutter" x1="0" x2="1"><stop offset="0" stop-color="#5FB5A7"/><stop offset=".5" stop-color="#8ADACB"/><stop offset="1" stop-color="#5FB5A7"/></linearGradient>
-      <linearGradient id="bwlight" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#fff" stop-opacity=".16"/><stop offset=".5" stop-color="#fff" stop-opacity="0"/><stop offset="1" stop-color="#7A4A00" stop-opacity=".12"/></linearGradient>
-      <linearGradient id="bwplate" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#F2F2EE"/><stop offset="1" stop-color="#A9A9A2"/></linearGradient>
+      <linearGradient id="bwgutter" x1="0" x2="1"><stop offset="0" stop-color="#1F46B8"/><stop offset=".5" stop-color="#4A86FF"/><stop offset="1" stop-color="#1F46B8"/></linearGradient>
+      <linearGradient id="bwlight" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#fff" stop-opacity=".16"/><stop offset=".5" stop-color="#fff" stop-opacity="0"/><stop offset="1" stop-color="#5A2E0A" stop-opacity=".14"/></linearGradient>
+      <linearGradient id="bwplate" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#FF5A5A"/><stop offset="1" stop-color="#B81E2E"/></linearGradient>
       <radialGradient id="bwball" cx=".35" cy=".3" r=".8"><stop offset="0" stop-color="#FF9BE3"/><stop offset=".5" stop-color="#C04DFF"/><stop offset="1" stop-color="#4B1682"/></radialGradient>
     </defs>
-    <rect width="600" height="640" fill="#8FD8CB"/>
-    <rect width="600" height="${top}" fill="#9FE3D7"/>
+    <rect width="600" height="640" fill="#0E1440"/>
+    <rect width="600" height="${top}" fill="#1B2B7A"/>
+    <rect y="${top - 56}" width="600" height="5" fill="#E23B3B"/><rect y="${top - 49}" width="600" height="2" fill="#fff" opacity=".8"/>
     ${open(-2.86)}${open(2.86)}${open(0)}
-    <rect x="${(ol - 6).toFixed(1)}" y="${top - 48}" width="${(or - ol + 12).toFixed(1)}" height="12" rx="4" fill="#C2F4EC"/>
-    <rect x="${(ol - 6).toFixed(1)}" y="${top - 38}" width="8" height="38" fill="#C2F4EC"/><rect x="${(or - 2).toFixed(1)}" y="${top - 38}" width="8" height="38" fill="#C2F4EC"/>
-    <g transform="translate(300 ${top - 44})"><path d="M-34 -8 L34 -8 L40 6 L-40 6 Z" fill="url(#bwplate)" stroke="#6E6E68" stroke-width="1"/><text y="3.5" text-anchor="middle" font-family="'Baloo 2',sans-serif" font-weight="800" font-size="11" fill="#4A4A44" letter-spacing="2">TGR</text></g>
-    <circle cx="${(or - 14).toFixed(1)}" cy="${top - 42}" r="3" fill="#FFD21A"/><circle cx="${(or - 6).toFixed(1)}" cy="${top - 42}" r="3" fill="#FFD21A"/>
+    <rect x="${(ol - 6).toFixed(1)}" y="${top - 48}" width="${(or - ol + 12).toFixed(1)}" height="12" rx="4" fill="#2A3FA0"/>
+    <rect x="${(ol - 6).toFixed(1)}" y="${top - 38}" width="8" height="38" fill="#2A3FA0"/><rect x="${(or - 2).toFixed(1)}" y="${top - 38}" width="8" height="38" fill="#2A3FA0"/>
+    <g transform="translate(300 ${top - 44})"><path d="M-34 -8 L34 -8 L40 6 L-40 6 Z" fill="url(#bwplate)" stroke="#fff" stroke-width="1.2"/><text y="3.5" text-anchor="middle" font-family="'Press Start 2P',monospace" font-size="8" fill="#fff" letter-spacing="1">TGR</text></g>
+    <circle cx="${(or - 14).toFixed(1)}" cy="${top - 42}" r="3" fill="#E23B3B"/><circle cx="${(or - 6).toFixed(1)}" cy="${top - 42}" r="3" fill="#4A86FF"/>
     ${side(-1)}${side(1)}
     ${planks(-1, 1, 24, 1)}
     ${quad(-1, 1, 0, END, 'fill="url(#bwlight)"')}
@@ -277,12 +279,12 @@ function pinsetter(svg, pins, deck, left, next) {
   const [bl] = toSvg(-1.05, 0.93); const [br] = toSvg(1.05, 0.93);
   const FRONT = pinSpot(0, 0)[1]; const BACK = pinSpot(0, 1.5)[1];
   const GUARD = FRONT + 18; const PIT = toSvg(0, END)[1] - 14;
-  const bar = add(`<rect x="${bl}" y="-6" width="${br - bl}" height="12" rx="6" fill="#FF4DB8"/><rect x="${bl}" y="-2" width="${br - bl}" height="3" fill="#FFD6F0"/>`);
-  bar.setAttribute('filter', 'drop-shadow(0 0 6px #FF4DB8)');
+  const bar = add(`<rect x="${bl}" y="-6" width="${br - bl}" height="12" rx="6" fill="#3E7BFF"/><rect x="${bl}" y="-2" width="${br - bl}" height="3" fill="#D6E4FF"/>`);
+  bar.setAttribute('filter', 'drop-shadow(0 0 6px #3E7BFF)');
   const grips = pins.map((p) => { const [sx, sy] = pinSpot(p[0], p[1]); return `<circle class="bw-grip" cx="${sx.toFixed(1)}" cy="${(sy - 4).toFixed(1)}" r="11"/>`; }).join('');
   const tTop = BACK - 46; const tH = FRONT + 16 - tTop;
-  const table = add(`<rect x="200" y="${tTop}" width="200" height="${tH}" rx="14" fill="#1C302E" fill-opacity=".58" stroke="#F26B2A" stroke-width="3"/>
-    <rect x="200" y="${tTop}" width="200" height="12" rx="6" fill="#F26B2A" opacity=".5"/>
+  const table = add(`<rect x="200" y="${tTop}" width="200" height="${tH}" rx="14" fill="#0E1440" fill-opacity=".58" stroke="#E23B3B" stroke-width="3"/>
+    <rect x="200" y="${tTop}" width="200" height="12" rx="6" fill="#E23B3B" opacity=".55"/>
     <line x1="214" y1="${FRONT + 8}" x2="386" y2="${FRONT + 8}" stroke="#fff" stroke-width="2" stroke-dasharray="6 6" opacity=".6"/>${grips}`);
   const gripEls = [...table.querySelectorAll('.bw-grip')];
   const gripOn = (ids, on) => gripEls.forEach((c, i) => c.classList.toggle('on', on && ids.includes(i)));
