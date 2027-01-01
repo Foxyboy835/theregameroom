@@ -356,7 +356,7 @@ export class RoomCore {
     const mod = MODULES[d.settings.game];
     const ids = this.eligible();
     const min = mod.meta.min;
-    if (ids.length < Math.max(2, min)) return { reply: err(`You need at least ${Math.max(2, min)} players to start.`) };
+    if (ids.length < min) return { reply: err(`You need at least ${min} player${min === 1 ? '' : 's'} to start.`) };
     const size = mod.meta.max === 2 ? 2 : d.settings.tableSize;
     let groups;
     if (d.settings.matchups === 'manual' && d.hostTables) groups = manualTables(d.hostTables, ids, size, min);
@@ -614,7 +614,7 @@ export class RoomCore {
       t: 'state',
       now: Date.now(),
       code: d.code,
-      settings: { startsAt: s.startsAt || null, eventName: s.eventName, game: s.game, gameName: GAMES[s.game].name, tableSize: s.tableSize, format: s.format, matchups: s.matchups, rounds: s.rounds, points: s.points, lateJoin: s.lateJoin, spectators: s.spectators, hostPlays: s.hostPlays, cardBack: s.cardBack, maxPlayers: s.maxPlayers },
+      settings: { minPlayers: MODULES[s.game]?.meta.min ?? 2, startsAt: s.startsAt || null, eventName: s.eventName, game: s.game, gameName: GAMES[s.game].name, tableSize: s.tableSize, format: s.format, matchups: s.matchups, rounds: s.rounds, points: s.points, lateJoin: s.lateJoin, spectators: s.spectators, hostPlays: s.hostPlays, cardBack: s.cardBack, maxPlayers: s.maxPlayers },
       phase: d.phase,
       round: d.round,
       locked: d.locked,
