@@ -128,6 +128,7 @@ function route() {
   return renderHome();
 }
 window.addEventListener('hashchange', route);
+document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && ui.help) { ui.help = false; renderRoom(); } });
 
 // Site-wide banner set in Housekeeping.
 fetch('/api/site').then((r) => r.json()).then(({ banner }) => {
@@ -622,6 +623,7 @@ actions.leave = () => {
   room.send({ t: 'leave' });
 };
 actions.help = () => { ui.help = true; renderRoom(); };
+actions.stay = () => {}; // clicks inside a dialog shouldn't close it
 actions.closeHelp = () => { ui.help = false; renderRoom(); };
 actions.tab = (d) => { ui.tab = d.tab; renderRoom(); };
 actions.closePin = () => { sessionStorage.removeItem('tgr:showHostPin'); sessionStorage.removeItem('tgr:showPin'); renderRoom(); };
@@ -633,7 +635,7 @@ actions.copyLink = () => {
 
 function helpDialog() {
   const h = HOW_TO[room.state.settings.game];
-  return `<div class="overlay" data-act="closeHelp"><div class="dialog glow" role="dialog" aria-modal="true" aria-label="How to play ${esc(h.name)}" onclick="event.stopPropagation()"><div class="panel stack">
+  return `<div class="overlay" data-act="closeHelp"><div class="dialog glow" role="dialog" aria-modal="true" aria-label="How to play ${esc(h.name)}" data-act="stay"><div class="panel stack">
     <div class="row" style="justify-content:space-between"><div><div style="font-size:12px;letter-spacing:1.5px;color:#3FE0D0">HOW TO PLAY</div><h2 style="font-size:32px">${esc(h.name)}</h2></div><button class="icon-btn" data-act="closeHelp" aria-label="Close">✕</button></div>
     <ol>${h.steps.map((t) => `<li>${esc(t)}</li>`).join('')}</ol>
     <button class="btn primary big" data-act="closeHelp">Got it, let's play</button></div></div></div>`;
