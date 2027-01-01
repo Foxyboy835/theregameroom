@@ -109,6 +109,25 @@ function confetti() {
   setTimeout(() => box.remove(), 3500);
 }
 
+// A deck shuffling while something is being set up.
+function shuffleScreen(title, lines = []) {
+  const back = backSrc(hostForm?.cardBack || 'classic');
+  return `<div class="shuffle-screen" role="status" aria-live="polite">
+    <div class="deck" aria-hidden="true">${[0, 1, 2, 3, 4, 5].map((i) => `<img src="${back}" alt="" style="--i:${i}">`).join('')}</div>
+    <h1 class="shuffle-title">${esc(title)}</h1>
+    ${lines.length ? `<p class="shuffle-line muted" data-lines='${esc(JSON.stringify(lines))}'>${esc(lines[0])}</p>` : ''}
+  </div>`;
+}
+function cycleLines(ms = 1600) {
+  const el = app.querySelector('[data-lines]');
+  if (!el) return () => {};
+  const lines = JSON.parse(el.dataset.lines);
+  let i = 0;
+  const t = setInterval(() => { i = (i + 1) % lines.length; el.textContent = lines[i]; }, ms);
+  return () => clearInterval(t);
+}
+const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+
 // ---------- routing ----------
 // #/            home
 // #/host        set up an event
@@ -351,7 +370,10 @@ actions.createRoom = async (data) => {
     startsAt = new Date(f.startsLocal || defaultStart()).getTime();
     if (!(startsAt > Date.now() + 60000) || startsAt > Date.now() + 7 * 86400000) { f.error = 'Pick a start time between now and 7 days from now.'; return renderHost(); }
   }
-  f.busy = true; f.error = ''; renderHost();
+  f.busy = true; f.error = '';
+  app.innerHTML = shuffleScreen('Making your room…', ['Shuffling the deck…', 'Setting up the tables…', 'Picking your room code…', 'Dealing you in…']);
+  const stop = cycleLines(1250);
+  const minimum = wait(5000);
   try {
     const res = await fetch('/api/rooms', {
       method: 'POST',
@@ -365,9 +387,12 @@ actions.createRoom = async (data) => {
     if (!res.ok) throw new Error(out.error || 'Something went wrong.');
     store.set(out.code, { token: out.hostToken, hostPin: out.hostPin, isHost: true, name: f.hostName });
     sessionStorage.setItem('tgr:showHostPin', out.code);
+    await minimum;
+    stop();
     f.busy = false;
     location.hash = '#/r/' + out.code;
   } catch (e) {
+    stop();
     f.busy = false;
     f.error = e.message || 'Could not create the room. Check your connection and try again.';
     renderHost();
@@ -432,14 +457,19 @@ class RoomConnection {
     this.ws = ws;
     this.hello = false;
     ws.onmessage = (e) => this.onMessage(JSON.parse(e.data));
-    ws.onclose = (e) => {
+    ws.onclose = async (e) => {
       if (this.ws !== ws || this.closed) return;
       if (e.code === 4001) return;
-      if (!this.state) { renderRoomMissing(this.code); return; }
+      if (!this.state) {
+        // Never got in. Only say "not found" if the room really isn't there.
+        const info = await fetch('/api/rooms/' + this.code).then((r) => r.json()).catch(() => null);
+        if (info && info.exists === false) { renderRoomMissing(this.code); return; }
+        if (this.retry >= 4) { renderCantConnect(this.code); return; }
+      }
       banner('Reconnecting…');
       setTimeout(() => this.connect(), Math.min(8000, 500 * 2 ** this.retry++));
     };
-    ws.onopen = () => { this.retry = 0; banner(null); };
+    ws.onopen = () => { this.retry = 0; banner(null); ws.send('{"t":"hello"}'); };
   }
 
   send(msg) {
@@ -523,8 +553,13 @@ function openRoom(code) {
   if (room?.code === code) return renderRoom();
   room?.close();
   Object.assign(ui, { tab: 'table', plan: null, pick: null, game: {}, lastSeq: {}, lastStatus: null, lastPhase: null, joinError: '', joinNeedPin: false, hostLogin: false });
-  app.innerHTML = `<div class="wrap"><div class="topbar"><a class="logo" href="#/">ThereGameroom</a></div><p class="muted">Connecting to room ${esc(code)}…</p></div>`;
+  app.innerHTML = shuffleScreen(`Opening room ${code}…`, ['Finding your table…', 'Shuffling the deck…']);
   room = new RoomConnection(code);
+}
+
+function renderCantConnect(code) {
+  app.innerHTML = `<div class="wrap"><div class="topbar"><a class="logo" href="#/">ThereGameroom</a></div>
+    <div class="panel stack" style="max-width:520px;margin:40px auto"><h1>Can't connect right now</h1><p class="muted">Room ${esc(code)} is there, but your device couldn't open a live connection to it. Check your internet connection and try again.</p><button class="btn primary" onclick="location.reload()">Try again</button></div></div>`;
 }
 
 function renderRoomMissing(code) {

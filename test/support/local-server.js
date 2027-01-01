@@ -147,7 +147,6 @@ server.on('upgrade', async (req, socket) => {
   const ws = wsWrap(socket);
   room.ctx.acceptWebSocket(ws);
   ws.serializeAttachment({ pid: null, windowStart: Date.now(), count: 0 });
-  ws.send(JSON.stringify(room.core.viewFor(null)));
   let pending = Buffer.alloc(0);
   let queue = Promise.resolve();
   const closed = () => { if (ws.readyState === 3 && ws.gone) return; ws.readyState = 3; ws.gone = true; queue = queue.then(() => room.webSocketClose(ws)); };

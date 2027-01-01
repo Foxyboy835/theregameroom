@@ -39,6 +39,7 @@ async function open(room, ctx) {
   const ws = fakeSocket();
   ctx.acceptWebSocket(ws);
   ws.serializeAttachment({ pid: null, windowStart: Date.now(), count: 0 });
+  await room.webSocketMessage(ws, '{"t":"hello"}');
   return ws;
 }
 
@@ -59,6 +60,7 @@ test('a game night through the Durable Object', async () => {
   await say(room, host, { t: 'resume', token: hostToken });
   assert.equal(host.last('welcome').isHost, true);
 
+  assert.equal(host.sent[0].t, 'state', 'hello gets the room state back');
   const maya = await open(room, ctx);
   await say(room, maya, { t: 'join', name: 'Maya' });
   const mayaWelcome = maya.last('welcome');

@@ -54,14 +54,15 @@ export class Room extends DurableObject {
       return Response.json({ ok: true, pin: res.pin });
     }
 
-    if (url.pathname === '/ws') {
+    if (url.pathname === '/ws' || url.pathname.endsWith('/ws')) {
       if (!this.core) return new Response('No room with that code', { status: 404 });
       if (request.headers.get('Upgrade') !== 'websocket') return new Response('Expected a WebSocket', { status: 426 });
       const pair = new WebSocketPair();
       const [client, server] = Object.values(pair);
       this.ctx.acceptWebSocket(server);
       server.serializeAttachment({ pid: null, windowStart: Date.now(), count: 0 });
-      server.send(JSON.stringify(this.core.viewFor(null)));
+      // Nothing is sent yet: the page says "hello" once it's connected and
+      // gets the room's state back (the pattern Cloudflare's examples use).
       return new Response(null, { status: 101, webSocket: client });
     }
 
@@ -85,6 +86,7 @@ export class Room extends DurableObject {
     let msg;
     try { msg = JSON.parse(raw); } catch { return; }
     if (msg?.t === 'ping') { ws.serializeAttachment(att); return ws.send('{"t":"pong"}'); }
+    if (msg?.t === 'hello') { ws.serializeAttachment(att); return ws.send(JSON.stringify(this.core.viewFor(att.pid || null))); }
 
     const res = await this.core.handle(att.pid, msg, now);
 
