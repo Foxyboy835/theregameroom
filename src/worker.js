@@ -141,7 +141,7 @@ export default {
 
       // Live connection: GET /api/rooms/KQ7M/ws
       if (parts[3] === 'ws' && parts.length === 4) {
-        if (request.headers.get('Upgrade') !== 'websocket') return json({ error: 'Expected a WebSocket.' }, 426);
+        if ((request.headers.get('Upgrade') || '').toLowerCase() !== 'websocket') return json({ error: 'Expected a WebSocket.' }, 426);
         // Hand the original request straight to the room, as Cloudflare's docs do.
         return stub.fetch(request);
       }
