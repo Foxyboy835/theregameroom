@@ -1,0 +1,51 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Connection check · ThereGameroom</title>
+<style>
+  body { font-family: system-ui, sans-serif; background: #0B0E1A; color: #F4F6FF; padding: 24px; max-width: 760px; margin: auto; }
+  pre { background: #151A2E; padding: 16px; border-radius: 12px; white-space: pre-wrap; word-break: break-word; font-size: 14px; }
+  button { font: inherit; padding: 10px 18px; border-radius: 99px; border: none; background: #3FE0D0; color: #06201E; font-weight: 700; }
+</style>
+</head>
+<body>
+<h1>Connection check</h1>
+<p>Makes a test room and tries to open a live connection to it. Send the result below to whoever is helping you.</p>
+<button id="go">Run the check</button>
+<pre id="out">Not run yet.</pre>
+<script>
+const out = document.getElementById('out');
+const log = (...a) => { out.textContent += '\n' + new Date().toISOString().slice(11, 23) + '  ' + a.join(' '); };
+document.getElementById('go').onclick = async () => {
+  out.textContent = 'Browser: ' + navigator.userAgent;
+  try {
+    const made = await fetch('/api/rooms', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ hostName: 'Check', settings: { eventName: 'Connection check' } }) });
+    const room = await made.json();
+    log('create room:', made.status, room.code || JSON.stringify(room));
+    if (!room.code) return;
+    const plain = await fetch(`/api/rooms/${room.code}/ws`);
+    log('plain GET of /ws (should be 426):', plain.status, (await plain.text()).slice(0, 120));
+    const info = await fetch(`/api/rooms/${room.code}`);
+    log('room info:', info.status, (await info.text()).slice(0, 120));
+    const url = `${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/api/rooms/${room.code}/ws`;
+    log('opening', url);
+    const t0 = performance.now();
+    const ws = new WebSocket(url);
+    ws.onopen = () => { log('OPEN after', Math.round(performance.now() - t0), 'ms, sending hello'); ws.send('{"t":"hello"}'); };
+    let resumed = false;
+    ws.onmessage = (e) => {
+      log('MESSAGE:', String(e.data).slice(0, 160));
+      if (!resumed) { resumed = true; ws.send(JSON.stringify({ t: 'resume', token: room.hostToken })); }
+    };
+    ws.onerror = () => log('ERROR event (the browser hides details)');
+    ws.onclose = (e) => log('CLOSE code', e.code, 'reason', JSON.stringify(e.reason), 'clean', e.wasClean);
+    setTimeout(() => { if (ws.readyState === 1) { log('still connected after 6 s: connection works'); ws.close(); } }, 6000);
+  } catch (err) {
+    log('EXCEPTION', err && err.message);
+  }
+};
+</script>
+</body>
+</html>

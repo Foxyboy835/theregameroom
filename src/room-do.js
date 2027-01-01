@@ -56,20 +56,35 @@ export class Room extends DurableObject {
 
     if (url.pathname === '/ws' || url.pathname.endsWith('/ws')) {
       if (!this.core) return new Response('No room with that code', { status: 404 });
-      if (request.headers.get('Upgrade') !== 'websocket') return new Response('Expected a WebSocket', { status: 426 });
-      const pair = new WebSocketPair();
-      const [client, server] = Object.values(pair);
-      this.ctx.acceptWebSocket(server);
-      server.serializeAttachment({ pid: null, windowStart: Date.now(), count: 0 });
-      // Nothing is sent yet: the page says "hello" once it's connected and
-      // gets the room's state back (the pattern Cloudflare's examples use).
-      return new Response(null, { status: 101, webSocket: client });
+      if ((request.headers.get('Upgrade') || '').toLowerCase() !== 'websocket') return new Response('Expected a WebSocket', { status: 426 });
+      try {
+        const pair = new WebSocketPair();
+        const [client, server] = Object.values(pair);
+        this.ctx.acceptWebSocket(server);
+        server.serializeAttachment({ pid: null, windowStart: Date.now(), count: 0 });
+        // Nothing is sent yet: the page says "hello" once it's connected and
+        // gets the room's state back (the pattern Cloudflare's examples use).
+        return new Response(null, { status: 101, webSocket: client });
+      } catch (err) {
+        console.error('room ws accept failed', this.core?.data?.code, err?.stack || err);
+        return new Response('Could not open a connection: ' + (err?.message || err), { status: 500 });
+      }
     }
 
     return new Response('Not found', { status: 404 });
   }
 
   async webSocketMessage(ws, raw) {
+    try {
+      await this.onMessage(ws, raw);
+    } catch (err) {
+      // Log it (Cloudflare → Logs) and tell the page, instead of dropping the connection.
+      console.error('room message failed', this.core?.data?.code, err?.stack || err);
+      try { ws.send(JSON.stringify({ t: 'error', message: 'Something went wrong on the server. Please try again.', detail: String(err?.message || err).slice(0, 200) })); } catch { /* closed */ }
+    }
+  }
+
+  async onMessage(ws, raw) {
     if (!this.core) return ws.close(1011, 'Room closed');
     if (typeof raw !== 'string' || raw.length > MAX_MESSAGE_BYTES) return;
     const att = ws.deserializeAttachment() || { pid: null, windowStart: Date.now(), count: 0 };
