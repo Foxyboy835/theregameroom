@@ -8,12 +8,53 @@ const CALLS = {
   gutter: ['GUTTER', '#D6D0E8', '#7B5CFF'],
   split: ['SPLIT!', '#FFD6E4', '#E23B4E'],
 };
+// Sounds: the ball rolling, and a pin hit for every pin that falls (three
+// different hits, never the same one twice in a row).
+const SOUND_KEY = 'tgr-bowling-sound';
+const Sound = {
+  ctx: null, buffers: {}, loading: null, last: -1,
+  on() { try { return localStorage.getItem(SOUND_KEY) !== 'off'; } catch { return true; } },
+  set(on) { try { localStorage.setItem(SOUND_KEY, on ? 'on' : 'off'); } catch { /* private mode */ } },
+  init() {
+    if (this.loading) return this.loading;
+    try { this.ctx = new (window.AudioContext || window.webkitAudioContext)(); } catch { return (this.loading = Promise.resolve()); }
+    const unlock = () => { if (this.ctx.state === 'suspended') this.ctx.resume(); };
+    addEventListener('pointerdown', unlock, { passive: true });
+    addEventListener('keydown', unlock);
+    const names = ['ball-roll', 'pin-hit-1', 'pin-hit-2', 'pin-hit-3'];
+    this.loading = Promise.all(names.map((n) => fetch(`/sounds/${n}.mp3`).then((r) => r.arrayBuffer())
+      .then((b) => new Promise((ok, bad) => this.ctx.decodeAudioData(b, ok, bad)))
+      .then((buf) => { this.buffers[n] = buf; }).catch(() => {})));
+    return this.loading;
+  },
+  play(name, { at = 0, rate = 1, volume = 1 } = {}) {
+    const buf = this.buffers[name];
+    if (!this.on() || !this.ctx || !buf) return;
+    const src = this.ctx.createBufferSource();
+    src.buffer = buf; src.playbackRate.value = rate;
+    const gain = this.ctx.createGain(); gain.gain.value = volume;
+    src.connect(gain).connect(this.ctx.destination);
+    src.start(this.ctx.currentTime + at);
+  },
+  roll(ms) { this.play('ball-roll', { rate: Math.max(0.7, Math.min(1.3, 1248 / ms)), volume: 0.9 }); },
+  pins(count) {
+    let t = 0;
+    for (let i = 0; i < count; i++) {
+      let n; do { n = Math.floor(Math.random() * 3); } while (n === this.last);
+      this.last = n;
+      this.play(`pin-hit-${n + 1}`, { at: t, rate: 0.92 + Math.random() * 0.16, volume: 0.75 + Math.random() * 0.25 });
+      t += 0.035 + Math.random() * 0.06; // pins knocking into each other
+    }
+  },
+};
+
 const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
 const mine = (ctx) => ctx.seated && ctx.g.turn === ctx.you.id && !ctx.g.over && !ctx.paused;
 
 // Lane coordinates (x across -1..1, y from foul line 0 to head pin 1) to the SVG.
 const hw = (y) => 200 - y * 125;
-const toSvg = (x, y) => [300 + x * hw(y), 600 - y * 490];
+const toSvg = (x, y) => [300 + x * hw(y), 600 - y * 452];
+const END = 1.16; // back of the pin deck
 
 export function turnText(ctx) {
   if (mine(ctx)) return 'Your throw: swipe the ball up the lane';
@@ -28,28 +69,72 @@ function pinSVG(px, pz, cls = '') {
   return `<g transform="translate(${sx.toFixed(1)} ${sy.toFixed(1)}) scale(${k.toFixed(3)})"><g class="bw-pin ${cls}"><ellipse cx="0" cy="12" rx="9" ry="3" fill="#000" opacity=".35"/><path d="M0 -16 C6 -16 6 -8 4 -4 C8 2 9 8 6 12 L-6 12 C-9 8 -8 2 -4 -4 C-6 -8 -6 -16 0 -16Z" fill="#fff"/><rect x="-4" y="-9" width="8" height="2.5" fill="#E23B4E"/></g></g>`;
 }
 
+// Lane art: a bright yellow plank lane with mint gutters and walls, orange
+// trim, neighbouring lanes at the sides and a dark pit under the hood.
+const quad = (x0, x1, y0, y1, attrs) => {
+  const a = toSvg(x0, y0); const b = toSvg(x1, y0); const c = toSvg(x1, y1); const d = toSvg(x0, y1);
+  return `<polygon points="${[a, b, c, d].map((q) => q.map((v) => v.toFixed(1)).join(',')).join(' ')}" ${attrs}/>`;
+};
+const seeded = (n) => { const v = Math.sin(n * 127.1 + 311.7) * 43758.5453; return v - Math.floor(v); };
+const BOARD_COLORS = ['#FFD21A', '#FFC50C', '#FAB905', '#FFDB3C', '#FFCB14'];
+function planks(x0, x1, boards, seed, dim = 0) {
+  let out = '';
+  const w = (x1 - x0) / boards;
+  for (let i = 0; i < boards; i++) {
+    const a = x0 + i * w; const b = a + w;
+    out += quad(a, b, 0, END, `fill="${BOARD_COLORS[Math.floor(seeded(seed + i) * BOARD_COLORS.length)]}"`);
+    // darker orange streaks, like real lane boards
+    for (let k = 0; k < 2; k++) {
+      if (seeded(seed + i * 7 + k) < 0.45) continue;
+      const y0 = seeded(seed + i * 13 + k * 5) * 0.9; const len = 0.08 + seeded(seed + i * 3 + k) * 0.3;
+      out += quad(a, b, y0, Math.min(END, y0 + len), `fill="${seeded(seed + i + k) < 0.5 ? '#F29A14' : '#F4AC12'}"`);
+    }
+  }
+  if (dim) out += quad(x0, x1, 0, END, `fill="#5A3A00" opacity="${dim}"`);
+  return out;
+}
+function side(sign) {
+  const m = (a, b) => (sign < 0 ? [-b, -a] : [a, b]);
+  const q = (a, b, attrs) => { const [x0, x1] = m(a, b); return quad(x0, x1, 0, END, attrs); };
+  return q(1, 1.14, 'fill="url(#bwgutter)"') // our gutter
+    + q(1.14, 1.22, 'fill="#F26B2A"') // orange trim on the gutter wall
+    + q(1.22, 1.5, 'fill="#A9ECE1"') // divider cap
+    + q(1.5, 1.62, 'fill="#8FD8CB"')
+    + q(1.62, 1.7, 'fill="#F26B2A"')
+    + q(1.7, 1.86, 'fill="#6CC1B3"') // neighbour's gutter
+    + (() => { const [x0, x1] = m(1.86, 3.86); return planks(x0, x1, 20, sign < 0 ? 40 : 80, 0.1); })();
+}
+
 export function laneSVG(pins, standing, { ball = true, fallen = [] } = {}) {
-  const [l0] = toSvg(-1, 0); const [r0] = toSvg(1, 0);
-  const [lt, tt] = toSvg(-1, 1.14); const [rt] = toSvg(1, 1.14);
-  const [gl0] = toSvg(-1.14, 0); const [gr0] = toSvg(1.14, 0);
-  const [glt] = toSvg(-1.14, 1.14); const [grt] = toSvg(1.14, 1.14);
-  const arrowY = 0.42;
-  const arrows = [-0.6, -0.3, 0, 0.3, 0.6].map((x) => { const [sx, sy] = toSvg(x, arrowY); return `<polygon points="${sx - 7},${sy + 12} ${sx},${sy - 10} ${sx + 7},${sy + 12}" fill="#FF4DB8" opacity=".9"/>`; }).join('');
-  const dots = [-0.6, -0.3, 0, 0.3, 0.6].map((x) => { const [sx, sy] = toSvg(x, 0.2); return `<circle cx="${sx}" cy="${sy}" r="4" fill="#FFB547"/>`; }).join('');
+  const top = toSvg(0, END)[1];
+  const open = (c) => { const [l] = toSvg(c - 1.2, END); const [r] = toSvg(c + 1.2, END); return `<rect x="${l.toFixed(1)}" y="${top - 38}" width="${(r - l).toFixed(1)}" height="38" fill="#1C302E"/>`; };
+  const [ol] = toSvg(-1.5, END); const [or] = toSvg(1.5, END);
+  const arrows = [-0.6, -0.4, -0.2, 0, 0.2, 0.4, 0.6].map((x) => {
+    const [sx, sy] = toSvg(x, 0.42 - Math.abs(x) * 0.13); const k = hw(0.4) / 200;
+    return `<polygon points="${(sx - 6 * k).toFixed(1)},${(sy + 5).toFixed(1)} ${sx.toFixed(1)},${(sy - 6).toFixed(1)} ${(sx + 6 * k).toFixed(1)},${(sy + 5).toFixed(1)}" fill="#111"/>`;
+  }).join('');
+  const dots = [-0.5, -0.25, 0, 0.25, 0.5].map((x) => { const [sx, sy] = toSvg(x, 0.14); return `<circle cx="${sx.toFixed(1)}" cy="${sy.toFixed(1)}" r="2.6" fill="#111"/>`; }).join('');
+  const [fl] = toSvg(-1, 0); const [fr] = toSvg(1, 0);
   const order = pins.map((p, i) => i).sort((a, b) => pins[b][1] - pins[a][1]); // draw back rows first
   return `<svg viewBox="0 0 600 640" preserveAspectRatio="xMidYMid meet" class="bw-svg" aria-hidden="true">
     <defs>
-      <linearGradient id="bwwood" x1="0" x2="1"><stop offset="0" stop-color="#C98A4B"/><stop offset=".5" stop-color="#E3AE6C"/><stop offset="1" stop-color="#C98A4B"/></linearGradient>
-      <pattern id="bwplanks" width="16" height="640" patternUnits="userSpaceOnUse"><rect width="16" height="640" fill="url(#bwwood)"/><rect x="15" width="1" height="640" fill="#9C6533" opacity=".6"/></pattern>
+      <linearGradient id="bwgutter" x1="0" x2="1"><stop offset="0" stop-color="#5FB5A7"/><stop offset=".5" stop-color="#8ADACB"/><stop offset="1" stop-color="#5FB5A7"/></linearGradient>
+      <linearGradient id="bwlight" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#fff" stop-opacity=".16"/><stop offset=".5" stop-color="#fff" stop-opacity="0"/><stop offset="1" stop-color="#7A4A00" stop-opacity=".12"/></linearGradient>
+      <linearGradient id="bwplate" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#F2F2EE"/><stop offset="1" stop-color="#A9A9A2"/></linearGradient>
       <radialGradient id="bwball" cx=".35" cy=".3" r=".8"><stop offset="0" stop-color="#FF9BE3"/><stop offset=".5" stop-color="#C04DFF"/><stop offset="1" stop-color="#4B1682"/></radialGradient>
     </defs>
-    <rect width="600" height="640" fill="#140A22"/>
-    <polygon points="${gl0},600 ${gr0},600 ${grt},${tt} ${glt},${tt}" fill="#0C0616"/>
-    <polygon points="${l0},600 ${r0},600 ${rt},${tt} ${lt},${tt}" fill="url(#bwplanks)"/>
-    <line x1="${gl0}" y1="600" x2="${glt}" y2="${tt}" stroke="#3FE0D0" stroke-width="3" opacity=".85"/>
-    <line x1="${gr0}" y1="600" x2="${grt}" y2="${tt}" stroke="#FF4DB8" stroke-width="3" opacity=".85"/>
+    <rect width="600" height="640" fill="#8FD8CB"/>
+    <rect width="600" height="${top}" fill="#9FE3D7"/>
+    ${open(-2.86)}${open(2.86)}${open(0)}
+    <rect x="${(ol - 6).toFixed(1)}" y="${top - 48}" width="${(or - ol + 12).toFixed(1)}" height="12" rx="4" fill="#C2F4EC"/>
+    <rect x="${(ol - 6).toFixed(1)}" y="${top - 38}" width="8" height="38" fill="#C2F4EC"/><rect x="${(or - 2).toFixed(1)}" y="${top - 38}" width="8" height="38" fill="#C2F4EC"/>
+    <g transform="translate(300 ${top - 44})"><path d="M-34 -8 L34 -8 L40 6 L-40 6 Z" fill="url(#bwplate)" stroke="#6E6E68" stroke-width="1"/><text y="3.5" text-anchor="middle" font-family="'Baloo 2',sans-serif" font-weight="800" font-size="11" fill="#4A4A44" letter-spacing="2">TGR</text></g>
+    <circle cx="${(or - 14).toFixed(1)}" cy="${top - 42}" r="3" fill="#FFD21A"/><circle cx="${(or - 6).toFixed(1)}" cy="${top - 42}" r="3" fill="#FFD21A"/>
+    ${side(-1)}${side(1)}
+    ${planks(-1, 1, 24, 1)}
+    ${quad(-1, 1, 0, END, 'fill="url(#bwlight)"')}
     ${arrows}${dots}
-    <rect x="${l0}" y="596" width="${r0 - l0}" height="4" fill="#3FE0D0" opacity=".8"/>
+    <rect x="${fl.toFixed(1)}" y="598" width="${(fr - fl).toFixed(1)}" height="3" fill="#2B1C05" opacity=".55"/>
     ${order.map((i) => (standing[i] || fallen.includes(i) ? pinSVG(pins[i][0], pins[i][1], fallen.includes(i) ? 'fall' : '') : '')).join('')}
     ${ball ? '<g data-ball><circle cx="300" cy="575" r="30" fill="url(#bwball)"/><circle cx="292" cy="565" r="4" fill="#2A0A4A"/><circle cx="304" cy="563" r="4" fill="#2A0A4A"/><circle cx="298" cy="576" r="5" fill="#2A0A4A"/></g>' : ''}
   </svg>`;
@@ -79,6 +164,7 @@ export function render(ctx) {
   <div class="row" style="align-items:flex-start;gap:20px">
     <section class="bw-lane" data-lane ${can ? 'data-can="1"' : ''}>
       ${laneSVG(g.pins, showStanding, { ball: !ui.animating })}
+      <button class="bw-sound" data-act="g:sound" aria-label="${Sound.on() ? 'Turn bowling sounds off' : 'Turn bowling sounds on'}" title="Sound"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 9h4l5-4v14l-5-4H4z" fill="#fff"/>${Sound.on() ? '<path d="M16.5 8.5a5 5 0 0 1 0 7"/><path d="M19 6a8.5 8.5 0 0 1 0 12"/>' : '<path d="M17 9l5 6M22 9l-5 6"/>'}</svg></button>
       ${can ? '<div class="bw-hint">Drag the ball up the lane · curve your swipe to hook</div>' : ''}
     </section>
     <aside class="stack" style="flex:1 1 260px">
@@ -102,6 +188,7 @@ function sendThrow(ctx, input) {
 }
 
 export const actions = {
+  sound(d, el, ctx) { Sound.set(!Sound.on()); Sound.init(); ctx.rerender(); },
   roll(d, el, ctx) {
     const v = (name, def) => Number(ctx.el(`[data-slider="${name}"]`)?.value ?? def);
     ctx.ui.aim = v('aim', 20); ctx.ui.spin = v('spin', -30); ctx.ui.power = v('power', 70);
@@ -188,17 +275,19 @@ function pinsetter(svg, pins, deck, left, next) {
   const rack = add(order(fresh).map((i) => pinSVG(pins[i][0], pins[i][1])).join(''));
   rack.style.opacity = '0';
   const [bl] = toSvg(-1.05, 0.93); const [br] = toSvg(1.05, 0.93);
-  const GUARD = 128;
+  const FRONT = pinSpot(0, 0)[1]; const BACK = pinSpot(0, 1.5)[1];
+  const GUARD = FRONT + 18; const PIT = toSvg(0, END)[1] - 14;
   const bar = add(`<rect x="${bl}" y="-6" width="${br - bl}" height="12" rx="6" fill="#FF4DB8"/><rect x="${bl}" y="-2" width="${br - bl}" height="3" fill="#FFD6F0"/>`);
   bar.setAttribute('filter', 'drop-shadow(0 0 6px #FF4DB8)');
   const grips = pins.map((p) => { const [sx, sy] = pinSpot(p[0], p[1]); return `<circle class="bw-grip" cx="${sx.toFixed(1)}" cy="${(sy - 4).toFixed(1)}" r="11"/>`; }).join('');
-  const table = add(`<rect x="196" y="-34" width="208" height="160" rx="16" fill="#1B0F2E" fill-opacity=".62" stroke="#3FE0D0" stroke-width="3"/>
-    <rect x="196" y="-34" width="208" height="14" rx="7" fill="#3FE0D0" opacity=".35"/>
-    <line x1="212" y1="118" x2="388" y2="118" stroke="#3FE0D0" stroke-width="2" stroke-dasharray="6 6" opacity=".6"/>${grips}`);
+  const tTop = BACK - 46; const tH = FRONT + 16 - tTop;
+  const table = add(`<rect x="200" y="${tTop}" width="200" height="${tH}" rx="14" fill="#1C302E" fill-opacity=".58" stroke="#F26B2A" stroke-width="3"/>
+    <rect x="200" y="${tTop}" width="200" height="12" rx="6" fill="#F26B2A" opacity=".5"/>
+    <line x1="214" y1="${FRONT + 8}" x2="386" y2="${FRONT + 8}" stroke="#fff" stroke-width="2" stroke-dasharray="6 6" opacity=".6"/>${grips}`);
   const gripEls = [...table.querySelectorAll('.bw-grip')];
   const gripOn = (ids, on) => gripEls.forEach((c, i) => c.classList.toggle('on', on && ids.includes(i)));
   // Timeline pieces: [start ms, end ms, fn(k 0..1)].
-  const UP = -190; const HOLD = -80;
+  const UP = -(FRONT + 40); const HOLD = -70;
   const steps = [];
   let t = 0;
   const at = (ms, fn, len = 0) => { steps.push([t, t + len, fn]); t += ms; };
@@ -212,15 +301,15 @@ function pinsetter(svg, pins, deck, left, next) {
     at(380, (k) => { const y = HOLD * ease(k); setTable(y); kept.setAttribute('transform', `translate(0 ${y.toFixed(1)})`); }, 380); // lifts them
   }
   at(650, (k) => { // sweep the deadwood into the pit
-    const y = GUARD + (-60 - GUARD) * ease(k);
-    setBar(y);
+    const y = GUARD + (PIT - 40 - GUARD) * ease(k);
+    setBar(y, k > 0.85 ? (1 - k) / 0.15 : 1);
     for (const d of dead) {
       const push = Math.min(0, y - d.sy - 10);
       d.g.setAttribute('transform', `translate(0 ${push.toFixed(1)})`);
-      d.g.style.opacity = String(Math.max(0, Math.min(1, (d.sy + push + 10) / 40)));
+      d.g.style.opacity = String(Math.max(0, Math.min(1, (d.sy + push - PIT) / 24)));
     }
   }, 650);
-  at(300, (k) => setBar(-60 + (GUARD + 60) * ease(k), k < 0.5 ? 1 - k * 2 : (k - 0.5) * 2), 300); // bar comes back
+  at(300, (k) => setBar(GUARD, k), 300); // bar comes back
   if (same) {
     at(380, (k) => { const y = HOLD - HOLD * ease(k); setTable(y); kept.setAttribute('transform', `translate(0 ${y.toFixed(1)})`); }, 380); // sets them back down
     at(180, () => gripOn(keep, false));
@@ -263,6 +352,7 @@ function playThrow(ctx, e, before, next) {
   svg.appendChild(ball);
   const reduce = matchMedia('(prefers-reduced-motion: reduce)').matches;
   const rollMs = reduce ? 10 : 1500;
+  if (!reduce) Sound.roll(rollMs);
   return new Promise((done) => {
     const t0 = performance.now();
     const step = (now) => {
@@ -278,6 +368,7 @@ function playThrow(ctx, e, before, next) {
       ball.setAttribute('r', (30 * hw(y) / 200).toFixed(1));
       if (k < 1) { requestAnimationFrame(step); return; }
       // Knock the pins down.
+      if (e.down.length) Sound.pins(e.down.length);
       box.innerHTML = laneSVG(ctx.g.pins, before.map((s, idx) => s && !e.down.includes(idx)), { ball: false, fallen: e.down });
       const call = e.call && CALLS[e.call];
       if (call) {
@@ -305,6 +396,7 @@ function playThrow(ctx, e, before, next) {
 
 export function afterRender(ctx, fresh, first) {
   const { ui, g } = ctx;
+  Sound.init();
   const throws = fresh.filter((e) => e.kind === 'throw');
   if (throws.length && !first) {
     let before = ui.prevStanding || Array(10).fill(true);
