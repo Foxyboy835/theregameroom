@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 84 120" width="84" height="120">
+  <!-- ThereGameroom card back: classic. Replace or add files like this to make new designs. -->
+  <clipPath id="c"><rect width="84" height="120" rx="10"/></clipPath>
+  <g clip-path="url(#c)"><rect width="84" height="120" fill="#2F8CFF"/><path d="M0 30L84 0V20L0 50Z M0 70L84 40V60L0 90Z M0 110L84 80V100L0 120Z" fill="#5FA8FF" fill-opacity=".55"/></g>
+  <rect x="7" y="7" width="70" height="106" rx="6" fill="none" stroke="#D6EAFF" stroke-width="3"/>
+  <path transform="translate(30 48)" d="M12 2L20 12L12 22L4 12Z" fill="#D6EAFF"/>
+</svg>
