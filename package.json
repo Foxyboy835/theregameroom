@@ -1,0 +1,15 @@
+{
+  "name": "theregameroom",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Host game nights with a room code. Players join with just a name.",
+  "scripts": {
+    "dev": "wrangler dev",
+    "deploy": "wrangler deploy",
+    "test": "node --import ./test/support/register.js --test test/*.test.js"
+  },
+  "devDependencies": {
+    "wrangler": "^4.0.0"
+  }
+}

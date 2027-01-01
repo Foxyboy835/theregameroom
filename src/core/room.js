@@ -1,0 +1,497 @@
+// Everything a room does, as plain logic with no Cloudflare parts:
+// joining, PINs, the waiting room, seating, rounds, scoring and the
+// per-player views. The Durable Object in src/room-do.js stores this data
+// and passes messages in; tests drive it directly.
+
+import { makeId, makePin, makeToken, hashSecret, hashToken, cleanName, sameName, randomInt } from './util.js';
+import { shuffledTables, stayTables, manualTables } from './seating.js';
+import * as gofish from './gofish.js';
+
+export const GAMES = {
+  gofish: { name: 'Go Fish', min: 2, max: 6, ready: true },
+  crazy8: { name: 'Crazy Eights', min: 2, max: 6, ready: false },
+  imposter: { name: 'Hidden Imposter', min: 4, max: 10, ready: false },
+  doodle: { name: 'Doodle Guess', min: 3, max: 10, ready: false },
+  connect4: { name: 'Connect Four', min: 2, max: 2, ready: false },
+  trivia: { name: 'Quick Trivia', min: 2, max: 20, ready: false },
+};
+
+export const CARD_BACKS = ['classic', 'sunset', 'lime', 'midnight'];
+const COLORS = ['#FF8A7A', '#8FE0B0', '#5FA8FF', '#B6A6F7', '#F7A6D8', '#C8E27A', '#FFB547', '#3FE0D0'];
+
+const TURN_MS = 45_000; // time for a connected player to move
+const AWAY_TURN_MS = 15_000; // time before a disconnected player's turn is played for them
+const LEFT_TURN_MS = 3_000; // players who left or were removed
+const MAX_PIN_TRIES = 5;
+const PIN_LOCKOUT_MS = 10 * 60_000;
+
+// ---------- creating a room ----------
+
+export function cleanSettings(raw = {}) {
+  const pick = (v, allowed, d) => (allowed.includes(v) ? v : d);
+  const int = (v, lo, hi, d) => (Number.isInteger(v) && v >= lo && v <= hi ? v : d);
+  const game = pick(raw.game, Object.keys(GAMES).filter((k) => GAMES[k].ready), 'gofish');
+  const g = GAMES[game];
+  const points = Array.isArray(raw.points) && raw.points.length >= 1 && raw.points.length <= 6 && raw.points.every((p) => Number.isInteger(p) && p >= 0 && p <= 99)
+    ? raw.points : [3, 2, 1];
+  const eventName = typeof raw.eventName === 'string'
+    ? raw.eventName.replace(/[\u0000-\u001f\u007f]/g, '').replace(/\s+/g, ' ').trim().slice(0, 40)
+    : '';
+  return {
+    eventName: eventName || 'Game night',
+    game,
+    tableSize: int(raw.tableSize, g.min, g.max, Math.min(4, g.max)),
+    format: pick(raw.format, ['points', 'elim'], 'points'),
+    matchups: pick(raw.matchups, ['shuffle', 'manual', 'stay'], 'shuffle'),
+    rounds: int(raw.rounds, 1, 20, 5),
+    points,
+    lateJoin: raw.lateJoin !== false,
+    spectators: raw.spectators !== false,
+    hostPlays: raw.hostPlays !== false,
+    maxPlayers: int(raw.maxPlayers, 2, 64, 32),
+    cardBack: pick(raw.cardBack, CARD_BACKS, 'classic'),
+  };
+}
+
+// Returns { data, hostPin, hostToken }. The PIN and token are shown to the
+// host once; only their hashes are kept.
+export async function createRoom(code, rawSettings, hostNameRaw, now = Date.now()) {
+  const settings = cleanSettings(rawSettings);
+  const hostName = cleanName(hostNameRaw) || 'Host';
+  const salt = makeId();
+  const hostPin = makePin(6);
+  const hostToken = makeToken();
+  const hostId = makeId();
+  const data = {
+    v: 1,
+    code,
+    createdAt: now,
+    settings,
+    salt,
+    hostId,
+    hostPinHash: await hashSecret(hostPin, salt + ':host'),
+    locked: !!rawSettings?.locked,
+    paused: false,
+    phase: 'lobby',
+    round: 0,
+    players: {},
+    order: [],
+    tables: [],
+    hostTables: null,
+    lastTables: [],
+    lastResults: null,
+    champion: null,
+    fails: {},
+    activity: [],
+  };
+  data.players[hostId] = newPlayer(data, hostId, hostName, now);
+  data.players[hostId].role = settings.hostPlays ? 'player' : 'host';
+  data.players[hostId].tokenHash = await hashToken(hostToken);
+  // The host signs back in with their 6-digit PIN, not a 4-digit one.
+  data.players[hostId].pinHash = null;
+  data.order.push(hostId);
+  note(data, now, `Room ${code} created by ${hostName}`);
+  return { data, hostPin, hostToken, hostId };
+}
+
+function newPlayer(data, id, name, now) {
+  return {
+    id, name,
+    color: COLORS[Object.keys(data.players).length % COLORS.length],
+    role: 'player', // 'player' | 'spectator' | 'host' (host who doesn't play)
+    status: 'active', // 'active' | 'waiting' | 'out' | 'left' | 'removed'
+    score: 0,
+    wins: 0,
+    pinHash: null,
+    tokenHash: null,
+    joinedAt: now,
+    connected: false,
+    awaySince: null,
+    watching: null,
+  };
+}
+
+function note(data, now, text) {
+  data.activity.push({ at: now, text });
+  if (data.activity.length > 40) data.activity.shift();
+}
+
+// ---------- the room itself ----------
+
+export class RoomCore {
+  constructor(data) {
+    this.data = data;
+  }
+
+  get s() { return this.data.settings; }
+
+  player(id) { return this.data.players[id]; }
+
+  isHost(id) { return id === this.data.hostId; }
+
+  // Called by the Durable Object when a socket opens or closes.
+  setConnected(id, connected, now = Date.now()) {
+    const p = this.player(id);
+    if (!p) return;
+    p.connected = connected;
+    p.awaySince = connected ? null : now;
+    // If it's their turn, shorten or restore their timer.
+    for (const t of this.data.tables) {
+      if (t.game && !t.game.over && gofish.currentPlayer(t.game) === id) this.resetDeadline(t, now);
+    }
+  }
+
+  // ---------- messages from players ----------
+  // `from` is the player id bound to the socket, or null before they join.
+  // Returns { reply, bind, changed }.
+  async handle(from, msg, now = Date.now()) {
+    if (!msg || typeof msg.t !== 'string') return { reply: err('Bad message.') };
+    const d = this.data;
+    switch (msg.t) {
+      case 'resume': return this.resume(msg.token);
+      case 'join': return this.join(msg.name, msg.pin, now);
+      case 'hostClaim': return this.hostClaim(msg.pin, now);
+    }
+    const me = from && this.player(from);
+    if (!me || me.status === 'removed') return { reply: err('Please join the room first.') };
+
+    switch (msg.t) {
+      case 'ask': return this.gameAction(me, now, (g) => gofish.ask(g, me.id, String(msg.target), String(msg.rank)));
+      case 'draw': return this.gameAction(me, now, (g) => gofish.drawWhenStuck(g, me.id));
+      case 'watch': {
+        const n = Number(msg.table);
+        me.watching = d.tables.some((t) => t.n === n) ? n : null;
+        return { changed: true };
+      }
+      case 'leave': {
+        me.status = me.status === 'out' ? 'out' : 'left';
+        note(d, now, `${me.name} left`);
+        this.resetDeadlinesFor(me.id, now);
+        return { changed: true, reply: { t: 'left' } };
+      }
+      case 'back': {
+        // A player who left comes back (e.g. pressed "Rejoin").
+        if (me.status === 'left') me.status = d.phase === 'lobby' ? 'active' : this.lateStatus();
+        return { changed: true };
+      }
+    }
+
+    if (!this.isHost(me.id)) return { reply: err('Only the host can do that.') };
+    switch (msg.t) {
+      case 'lock': d.locked = !!msg.on; note(d, now, d.locked ? 'Room locked' : 'Room unlocked'); return { changed: true };
+      case 'pause': {
+        d.paused = !!msg.on;
+        for (const t of d.tables) this.resetDeadline(t, now);
+        note(d, now, d.paused ? 'Event paused' : 'Event resumed');
+        return { changed: true };
+      }
+      case 'settings': {
+        if (d.phase !== 'lobby') return { reply: err('Settings can only change before the event starts.') };
+        d.settings = cleanSettings({ ...d.settings, ...msg.settings });
+        const host = this.player(d.hostId);
+        if (host.role !== 'spectator') host.role = d.settings.hostPlays ? 'player' : 'host';
+        return { changed: true };
+      }
+      case 'setTables': {
+        if (!Array.isArray(msg.tables)) return { reply: err('Bad tables.') };
+        const valid = new Set(Object.keys(d.players));
+        const seen = new Set();
+        d.hostTables = msg.tables.slice(0, 20).map((t) => (Array.isArray(t) ? t : []).filter((id) => valid.has(id) && !seen.has(id) && seen.add(id)).slice(0, d.settings.tableSize));
+        return { changed: true };
+      }
+      case 'start':
+        if (d.phase !== 'lobby') return { reply: err('The event has already started.') };
+        return this.startRound(now);
+      case 'nextRound':
+        if (d.phase !== 'between') return { reply: err('Wait for every table to finish first.') };
+        return this.startRound(now);
+      case 'endEvent':
+        d.phase = 'finished';
+        for (const t of d.tables) t.deadline = null;
+        note(d, now, 'Host ended the event');
+        return { changed: true };
+      case 'remove': {
+        const p = this.player(String(msg.id));
+        if (!p || p.id === d.hostId) return { reply: err("Can't remove that player.") };
+        p.status = 'removed';
+        p.tokenHash = null;
+        note(d, now, `${p.name} was removed by the host`);
+        this.resetDeadlinesFor(p.id, now);
+        return { changed: true, kick: p.id };
+      }
+    }
+    return { reply: err('Unknown action.') };
+  }
+
+  // ---------- joining ----------
+
+  async resume(token) {
+    if (typeof token !== 'string' || token.length > 100) return { reply: err('Please join again.', 'resume') };
+    const h = await hashToken(token);
+    const p = Object.values(this.data.players).find((x) => x.tokenHash === h);
+    if (!p || p.status === 'removed') return { reply: err('Please join again.', 'resume') };
+    return { bind: p.id, changed: true, reply: { t: 'welcome', you: p.id, isHost: this.isHost(p.id) } };
+  }
+
+  rateLimited(key, now) {
+    const f = this.data.fails[key];
+    return f && f.until && f.until > now;
+  }
+
+  recordFail(key, now) {
+    const f = this.data.fails[key] || { count: 0, until: 0 };
+    f.count += 1;
+    if (f.count >= MAX_PIN_TRIES) { f.until = now + PIN_LOCKOUT_MS; f.count = 0; }
+    this.data.fails[key] = f;
+  }
+
+  lateStatus() {
+    return this.s.format === 'elim' ? 'out' : 'waiting';
+  }
+
+  async join(rawName, rawPin, now) {
+    const d = this.data;
+    const name = cleanName(rawName);
+    if (!name) return { reply: err('Please enter a name.') };
+    const existing = Object.values(d.players).find((p) => sameName(p.name, name));
+
+    if (existing) {
+      if (existing.status === 'removed') return { reply: err('That name was removed from this room by the host.') };
+      if (existing.id === d.hostId) return { reply: err('That name belongs to the host. Hosts sign back in with their 6-digit host PIN.') };
+      if (rawPin == null || rawPin === '') return { reply: err('That name is already here. If it is you, enter your 4-digit PIN.', 'needPin') };
+      const key = 'p:' + existing.id;
+      if (this.rateLimited(key, now)) return { reply: err('Too many wrong PINs. Try again in a few minutes.') };
+      const ok = existing.pinHash && (await hashSecret(String(rawPin), d.salt + ':' + existing.id)) === existing.pinHash;
+      if (!ok) { this.recordFail(key, now); return { reply: err('That PIN does not match.', 'needPin') }; }
+      delete d.fails[key];
+      const token = makeToken();
+      existing.tokenHash = await hashToken(token);
+      if (existing.status === 'left') existing.status = d.phase === 'lobby' ? 'active' : this.lateStatus();
+      note(d, now, `${existing.name} rejoined`);
+      return { bind: existing.id, changed: true, reply: { t: 'welcome', you: existing.id, token, isHost: false } };
+    }
+
+    if (d.locked) return { reply: err('This room is locked. Ask the host to unlock it.') };
+    if (d.phase === 'finished') return { reply: err('This event has ended.') };
+    const count = Object.values(d.players).filter((p) => p.status !== 'removed' && p.status !== 'left').length;
+    if (count >= d.settings.maxPlayers) return { reply: err('This room is full.') };
+
+    const id = makeId();
+    const p = newPlayer(d, id, name, now);
+    if (d.phase !== 'lobby') {
+      if (d.settings.format === 'elim') {
+        if (!d.settings.spectators) return { reply: err('This elimination event has already started.') };
+        p.role = 'spectator';
+        p.status = 'out';
+      } else if (d.settings.lateJoin) {
+        p.status = 'waiting';
+      } else if (d.settings.spectators) {
+        p.role = 'spectator';
+        p.status = 'out';
+      } else {
+        return { reply: err('This event has already started.') };
+      }
+    }
+    const pin = makePin(4);
+    const token = makeToken();
+    p.pinHash = await hashSecret(pin, d.salt + ':' + id);
+    p.tokenHash = await hashToken(token);
+    d.players[id] = p;
+    d.order.push(id);
+    note(d, now, p.status === 'waiting' ? `${name} joined the waiting room` : `${name} joined`);
+    return { bind: id, changed: true, reply: { t: 'welcome', you: id, token, pin, isHost: false } };
+  }
+
+  async hostClaim(rawPin, now) {
+    const d = this.data;
+    if (this.rateLimited('host', now)) return { reply: err('Too many wrong PINs. Try again in a few minutes.') };
+    const ok = (await hashSecret(String(rawPin ?? ''), d.salt + ':host')) === d.hostPinHash;
+    if (!ok) { this.recordFail('host', now); return { reply: err('That host PIN does not match.') }; }
+    delete d.fails.host;
+    const token = makeToken();
+    const host = this.player(d.hostId);
+    host.tokenHash = await hashToken(token);
+    if (host.status === 'left') host.status = 'active';
+    note(d, now, 'Host signed back in');
+    return { bind: d.hostId, changed: true, reply: { t: 'welcome', you: d.hostId, token, isHost: true } };
+  }
+
+  // ---------- rounds ----------
+
+  eligible() {
+    const d = this.data;
+    return d.order.filter((id) => {
+      const p = d.players[id];
+      if (p.role !== 'player') return false;
+      if (d.settings.format === 'elim') return p.status === 'active';
+      return p.status === 'active' || p.status === 'waiting';
+    });
+  }
+
+  startRound(now) {
+    const d = this.data;
+    const ids = this.eligible();
+    const min = GAMES[d.settings.game].min;
+    if (ids.length < min) return { reply: err(`You need at least ${min} players to start.`) };
+    let groups;
+    if (d.settings.matchups === 'manual' && d.hostTables) groups = manualTables(d.hostTables, ids, d.settings.tableSize);
+    else if (d.settings.matchups === 'stay' && d.lastTables.length) groups = stayTables(d.lastTables, ids, d.settings.tableSize);
+    else groups = shuffledTables(ids, d.settings.tableSize);
+
+    for (const id of ids) d.players[id].status = 'active';
+    d.round += 1;
+    d.phase = 'round';
+    d.lastResults = null;
+    d.tables = groups.map((group, i) => ({ n: i + 1, ids: group, game: gofish.createGoFish(group), deadline: null, result: null }));
+    for (const t of d.tables) this.resetDeadline(t, now);
+    d.lastTables = groups.map((g) => g.slice());
+    note(d, now, `Round ${d.round} started with ${ids.length} players at ${groups.length} table${groups.length === 1 ? '' : 's'}`);
+    return { changed: true };
+  }
+
+  gameAction(me, now, fn) {
+    const d = this.data;
+    if (d.phase !== 'round') return { reply: err('No round is being played right now.') };
+    if (d.paused) return { reply: err('The host paused the event.') };
+    const t = d.tables.find((x) => x.ids.includes(me.id));
+    if (!t || !t.game || t.game.over) return { reply: err("You're not playing at a table right now.") };
+    const r = fn(t.game);
+    if (!r.ok) return { reply: err(r.error) };
+    this.afterMove(t, now);
+    return { changed: true };
+  }
+
+  afterMove(t, now) {
+    if (t.game.over) this.finishTable(t, now);
+    else this.resetDeadline(t, now);
+  }
+
+  finishTable(t, now) {
+    const d = this.data;
+    t.deadline = null;
+    const places = gofish.placements(t.game);
+    t.result = places.map((r) => ({
+      id: r.id, place: r.place, books: r.books,
+      points: d.settings.format === 'points' ? (d.settings.points[r.place - 1] ?? 0) : 0,
+    }));
+    for (const r of t.result) {
+      const p = d.players[r.id];
+      p.score += r.points;
+      if (r.place === 1) p.wins += 1;
+    }
+    const winners = t.result.filter((r) => r.place === 1).map((r) => d.players[r.id].name);
+    note(d, now, `Table ${t.n} finished. ${winners.join(' & ')} won`);
+    if (d.tables.every((x) => x.result)) this.finishRound(now);
+  }
+
+  finishRound(now) {
+    const d = this.data;
+    const all = d.tables.flatMap((t) => t.result);
+    d.lastResults = { round: d.round, rows: all };
+    if (d.settings.format === 'elim') {
+      for (const r of all) if (r.place !== 1) d.players[r.id].status = 'out';
+      const left = this.eligible();
+      if (left.length <= 1 || d.tables.length === 1) {
+        // One table left means that table's winner(s) are the champions.
+        d.champion = all.filter((r) => r.place === 1).map((r) => r.id);
+        d.phase = 'finished';
+        note(d, now, `${d.champion.map((id) => d.players[id].name).join(' & ')} won the event!`);
+        return;
+      }
+    } else if (d.round >= d.settings.rounds) {
+      d.phase = 'finished';
+      const top = Math.max(...Object.values(d.players).map((p) => p.score));
+      d.champion = Object.values(d.players).filter((p) => p.role === 'player' && p.score === top).map((p) => p.id);
+      note(d, now, `Event over. ${d.champion.map((id) => d.players[id].name).join(' & ')} won!`);
+      return;
+    }
+    d.phase = 'between';
+    note(d, now, `Round ${d.round} finished`);
+  }
+
+  // ---------- turn timers ----------
+
+  resetDeadline(t, now) {
+    if (!t.game || t.game.over || this.data.paused || this.data.phase !== 'round') { t.deadline = null; return; }
+    const p = this.player(gofish.currentPlayer(t.game));
+    let ms = TURN_MS;
+    if (!p || p.status === 'left' || p.status === 'removed') ms = LEFT_TURN_MS;
+    else if (!p.connected) ms = AWAY_TURN_MS;
+    t.deadline = now + ms;
+  }
+
+  resetDeadlinesFor(id, now) {
+    for (const t of this.data.tables) if (t.game && !t.game.over && gofish.currentPlayer(t.game) === id) this.resetDeadline(t, now);
+  }
+
+  nextAlarm() {
+    const times = this.data.tables.map((t) => t.deadline).filter(Boolean);
+    return times.length ? Math.min(...times) : null;
+  }
+
+  // Plays a move for anyone whose timer ran out. Returns true if anything changed.
+  tick(now = Date.now()) {
+    let changed = false;
+    for (const t of this.data.tables) {
+      if (!t.deadline || t.deadline > now || !t.game || t.game.over) continue;
+      const id = gofish.currentPlayer(t.game);
+      const r = gofish.autoMove(t.game, id, randomInt);
+      if (r.ok) {
+        const p = this.player(id);
+        if (p) note(this.data, now, `${p.name}'s turn timed out, so a move was made for them`);
+        this.afterMove(t, now);
+        changed = true;
+      } else {
+        t.deadline = null;
+      }
+    }
+    return changed;
+  }
+
+  // ---------- what each person sees ----------
+
+  viewFor(viewerId) {
+    const d = this.data;
+    const me = viewerId ? d.players[viewerId] : null;
+    const host = me && this.isHost(me.id);
+    const names = {};
+    const players = d.order.map((id) => d.players[id]).filter((p) => p.status !== 'removed').map((p) => {
+      names[p.id] = p.name;
+      return { id: p.id, name: p.name, color: p.color, role: p.role, status: p.status, score: p.score, wins: p.wins, connected: p.connected, isHost: p.id === d.hostId };
+    });
+    const myTable = me ? d.tables.find((t) => t.ids.includes(me.id)) : null;
+    const watchTable = me && !myTable && me.watching ? d.tables.find((t) => t.n === me.watching) : null;
+    const tableView = (t, who) => t && {
+      n: t.n,
+      ids: t.ids,
+      deadline: t.deadline,
+      result: t.result,
+      game: gofish.viewFor(t.game, who),
+    };
+    const s = d.settings;
+    return {
+      t: 'state',
+      now: Date.now(),
+      code: d.code,
+      settings: { eventName: s.eventName, game: s.game, gameName: GAMES[s.game].name, tableSize: s.tableSize, format: s.format, matchups: s.matchups, rounds: s.rounds, points: s.points, lateJoin: s.lateJoin, spectators: s.spectators, hostPlays: s.hostPlays, cardBack: s.cardBack, maxPlayers: s.maxPlayers },
+      phase: d.phase,
+      round: d.round,
+      locked: d.locked,
+      paused: d.paused,
+      you: me ? { id: me.id, name: me.name, isHost: !!host, role: me.role, status: me.status, score: me.score, watching: me.watching } : null,
+      players,
+      names,
+      tables: d.tables.map((t) => ({ n: t.n, ids: t.ids, result: t.result, ...gofish.summary(t.game) })),
+      myTable: myTable ? tableView(myTable, me.id) : null,
+      watchTable: watchTable ? tableView(watchTable, null) : null,
+      lastResults: d.lastResults,
+      champion: d.champion,
+      waiting: players.filter((p) => p.status === 'waiting').map((p) => p.id),
+      host: host ? { activity: d.activity.slice(-15), hostTables: d.hostTables } : null,
+    };
+  }
+}
+
+function err(message, code) {
+  return { t: 'error', message, code };
+}
