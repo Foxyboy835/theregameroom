@@ -259,3 +259,16 @@ label.field { display: flex; flex-direction: column; gap: 6px; font-size: 13px; 
 @keyframes pinfall { to { opacity: 0; transform: translateY(-30px) rotate(70deg); } }
 .bw-call { position: absolute; left: 0; right: 0; top: 24%; text-align: center; font-family: Monoton, var(--display); font-size: clamp(40px, 9vw, 78px); line-height: 1; transform: rotate(-6deg); animation: pop 0.5s ease; }
 .bw-call.small { font-family: 'Press Start 2P', monospace; font-size: 20px; color: #FFF6C8; text-shadow: 0 0 10px #FF4DB8; transform: none; }
+
+/* ---------- shuffling deck (loading) ---------- */
+.shuffle-screen { min-height: 100vh; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 22px; padding: 24px; text-align: center; background: radial-gradient(700px 400px at 50% 40%, #1C2A55 0%, #0B0E1A 70%); }
+.deck { position: relative; width: 120px; height: 172px; }
+.deck img { position: absolute; inset: 0; width: 120px; height: 172px; border-radius: 12px; box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45); animation: riffle 1.6s ease-in-out infinite; animation-delay: calc(var(--i) * 0.12s); }
+.shuffle-title { font-size: clamp(30px, 6vw, 44px); background: linear-gradient(90deg, #3FE0D0, #2F8CFF, #C04DFF); -webkit-background-clip: text; background-clip: text; color: transparent; }
+.shuffle-line { font-size: 17px; min-height: 24px; }
+@keyframes riffle {
+  0%, 100% { transform: translate(0, 0) rotate(0deg); }
+  25% { transform: translate(calc((var(--i) - 2.5) * 34px), -18px) rotate(calc((var(--i) - 2.5) * 9deg)); }
+  50% { transform: translate(calc((2.5 - var(--i)) * 18px), 6px) rotate(calc((2.5 - var(--i)) * 4deg)); }
+  75% { transform: translate(0, -4px) rotate(0deg); }
+}
