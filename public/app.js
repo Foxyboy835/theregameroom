@@ -707,6 +707,7 @@ actions.wrap = () => { if (confirm('Wrap up the event? Tables already playing ca
 function hostControls(where) {
   const s = room.state;
   const count = eligibleIds().length;
+  const need = s.settings.minPlayers ?? 2;
   const early = where === 'lobby' && s.settings.startsAt && s.settings.startsAt > Date.now();
   const startLabel = where === 'lobby' ? (early ? 'Start early and seat players' : 'Start event and seat players') : `Start round ${s.round + 1}`;
   return `<section class="glow" style="background:var(--gold)"><div class="panel stack">
@@ -717,8 +718,8 @@ function hostControls(where) {
     </div>
     ${announceBox()}
     ${s.settings.matchups === 'manual' ? matchupBuilder() : ''}
-    <button class="btn primary big" data-act="${where === 'lobby' ? 'start' : 'nextRound'}" ${count < 2 ? 'disabled' : ''}>${startLabel}</button>
-    ${count < 2 ? '<p class="muted" style="text-align:center;font-size:13px">You need at least 2 players.</p>' : ''}
+    <button class="btn primary big" data-act="${where === 'lobby' ? 'start' : 'nextRound'}" ${count < need ? 'disabled' : ''}>${startLabel}</button>
+    ${count < need ? `<p class="muted" style="text-align:center;font-size:13px">You need at least ${need} players.</p>` : ''}
   </div></section>`;
 }
 

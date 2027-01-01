@@ -264,3 +264,18 @@ test('events can be scheduled up to a week ahead', async () => {
   assert.equal(r.reply.t, 'welcome');
   assert.equal(room.viewFor(r.bind).settings.startsAt, now + day);
 });
+
+test('bowling can be played solo, card games still need two', async () => {
+  let made = await createRoom('SOLO', { game: 'bowling' }, 'Dan', 1000);
+  let room = new RoomCore(made.data);
+  let r = await room.handle(made.hostId, { t: 'start' }, 2000);
+  assert.equal(r.changed, true, 'one bowler can start a lane');
+  assert.equal(room.data.tables.length, 1);
+  assert.equal(room.viewFor(made.hostId).settings.minPlayers, 1);
+  playOut(room, 3000);
+  assert.notEqual(room.data.phase, 'round', 'a solo game finishes');
+  made = await createRoom('SOL2', { game: 'gofish' }, 'Dan', 1000);
+  room = new RoomCore(made.data);
+  r = await room.handle(made.hostId, { t: 'start' }, 2000);
+  assert.match(r.reply.message, /at least 2 players/);
+});
