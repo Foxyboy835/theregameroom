@@ -27,14 +27,31 @@ export class Room extends DurableObject {
       const body = await request.json();
       const made = await createRoom(body.code, body.settings || {}, body.hostName);
       this.core = new RoomCore(made.data);
+      this.core.data.lastActive = Date.now();
       await this.save();
-      return Response.json({ code: body.code, hostPin: made.hostPin, hostToken: made.hostToken });
+      await this.scheduleAlarm();
+      await this.maybeReport();
+      return Response.json({ code: body.code, hostPin: made.hostPin, hostToken: made.hostToken, startsAt: made.data.settings.startsAt });
     }
 
     if (url.pathname === '/info') {
       if (!this.core) return Response.json({ exists: false });
       const d = this.core.data;
       return Response.json({ exists: true, eventName: d.settings.eventName, game: d.settings.game, locked: d.locked, phase: d.phase });
+    }
+
+    // Housekeeping (only reachable through the worker's admin routes).
+    if (url.pathname === '/admin/info') {
+      if (!this.core) return Response.json({ exists: false }, { status: 404 });
+      return Response.json(this.core.adminView());
+    }
+    if (url.pathname === '/admin/action' && request.method === 'POST') {
+      if (!this.core) return Response.json({ error: 'No such room.' }, { status: 404 });
+      const res = await this.core.adminAction(await request.json());
+      if (!res.ok) return Response.json({ error: res.error }, { status: 400 });
+      if (res.kick) this.kick(res.kick);
+      if (res.changed) await this.afterChange();
+      return Response.json({ ok: true, pin: res.pin });
     }
 
     if (url.pathname === '/ws') {
@@ -80,15 +97,17 @@ export class Room extends DurableObject {
     ws.serializeAttachment(att);
 
     if (res.reply) ws.send(JSON.stringify(res.reply));
-    if (res.kick) {
-      for (const s of this.ctx.getWebSockets()) {
-        if (s.deserializeAttachment()?.pid === res.kick) {
-          s.send(JSON.stringify({ t: 'removed' }));
-          s.close(4001, 'Removed by host');
-        }
+    if (res.kick) this.kick(res.kick);
+    if (res.changed) await this.afterChange();
+  }
+
+  kick(pid) {
+    for (const s of this.ctx.getWebSockets()) {
+      if (s.deserializeAttachment()?.pid === pid) {
+        s.send(JSON.stringify({ t: 'removed' }));
+        s.close(4001, 'Removed');
       }
     }
-    if (res.changed) await this.afterChange();
   }
 
   async webSocketClose(ws) { await this.dropSocket(ws); }
@@ -112,9 +131,11 @@ export class Room extends DurableObject {
     if (!this.core) return;
     const now = Date.now();
     const lastActive = this.core.data.lastActive || this.core.data.createdAt;
-    if (this.ctx.getWebSockets().length === 0 && now - lastActive > IDLE_CLEANUP_MS) {
+    if (this.ctx.getWebSockets().length === 0 && now >= this.cleanupAt() && now - lastActive > IDLE_CLEANUP_MS) {
+      const code = this.core.data.code;
       this.core = null;
       await this.ctx.storage.deleteAll();
+      await this.report(code, null);
       return;
     }
     if (this.core.tick(now)) await this.afterChange();
@@ -126,6 +147,36 @@ export class Room extends DurableObject {
     await this.save();
     this.broadcast();
     await this.scheduleAlarm();
+    await this.maybeReport();
+  }
+
+  // Tell the site-wide list about this room when something it shows changes
+  // (and at least every 10 minutes while active).
+  async maybeReport() {
+    const info = this.core.summary();
+    const { lastActive, ...shape } = info;
+    const sig = JSON.stringify(shape);
+    const now = Date.now();
+    if (sig === this.lastReportSig && now - (this.lastReportAt || 0) < 10 * 60_000) return;
+    this.lastReportSig = sig;
+    this.lastReportAt = now;
+    await this.report(info.code, info);
+  }
+
+  async report(code, info) {
+    if (!this.env?.DIRECTORY) return;
+    try {
+      const dir = this.env.DIRECTORY.get(this.env.DIRECTORY.idFromName('site'));
+      await dir.fetch('https://directory/report', { method: 'POST', body: JSON.stringify({ code, info }) });
+    } catch { /* the list is a convenience; never break the room for it */ }
+  }
+
+  // Rooms are deleted a day after the last activity, or for scheduled
+  // events, no sooner than a day after the planned start.
+  cleanupAt() {
+    const d = this.core.data;
+    const idle = (d.lastActive || d.createdAt || Date.now()) + IDLE_CLEANUP_MS;
+    return d.settings.startsAt && d.phase === 'lobby' ? Math.max(idle, d.settings.startsAt + IDLE_CLEANUP_MS) : idle;
   }
 
   async save() {
@@ -142,7 +193,7 @@ export class Room extends DurableObject {
 
   async scheduleAlarm() {
     const turn = this.core.nextAlarm();
-    const cleanup = (this.core.data.lastActive || Date.now()) + IDLE_CLEANUP_MS;
+    const cleanup = this.cleanupAt();
     await this.ctx.storage.setAlarm(turn ? Math.min(turn, cleanup) : cleanup);
   }
 }

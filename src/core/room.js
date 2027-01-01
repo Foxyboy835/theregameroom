@@ -31,7 +31,9 @@ const PIN_LOCKOUT_MS = 10 * 60_000;
 
 // ---------- creating a room ----------
 
-export function cleanSettings(raw = {}) {
+export const MAX_SCHEDULE_MS = 7 * 24 * 60 * 60_000;
+
+export function cleanSettings(raw = {}, now = Date.now()) {
   const pick = (v, allowed, d) => (allowed.includes(v) ? v : d);
   const int = (v, lo, hi, d) => (Number.isInteger(v) && v >= lo && v <= hi ? v : d);
   const game = pick(raw.game, Object.keys(GAMES).filter((k) => GAMES[k].ready), 'gofish');
@@ -52,7 +54,10 @@ export function cleanSettings(raw = {}) {
     lateJoin: raw.lateJoin !== false,
     spectators: raw.spectators !== false,
     hostPlays: raw.hostPlays !== false,
-    maxPlayers: int(raw.maxPlayers, 2, 64, 32),
+    maxPlayers: int(raw.maxPlayers, 2, 100, 32),
+    listed: raw.listed === true,
+    // Scheduled events: a start time up to 7 days ahead (null = starts when the host is ready).
+    startsAt: Number.isFinite(raw.startsAt) && raw.startsAt > now + 60_000 && raw.startsAt <= now + MAX_SCHEDULE_MS + 60_000 ? Math.round(raw.startsAt) : null,
     cardBack: pick(raw.cardBack, CARD_BACKS, 'classic'),
   };
 }
@@ -60,7 +65,7 @@ export function cleanSettings(raw = {}) {
 // Returns { data, hostPin, hostToken }. The PIN and token are shown to the
 // host once; only their hashes are kept.
 export async function createRoom(code, rawSettings, hostNameRaw, now = Date.now()) {
-  const settings = cleanSettings(rawSettings);
+  const settings = cleanSettings(rawSettings, now);
   const hostName = cleanName(hostNameRaw) || 'Host';
   const salt = makeId();
   const hostPin = makePin(6);
@@ -190,7 +195,7 @@ export class RoomCore {
       }
       case 'settings': {
         if (d.phase !== 'lobby') return { reply: err('Settings can only change before the event starts.') };
-        d.settings = cleanSettings({ ...d.settings, ...msg.settings });
+        d.settings = cleanSettings({ ...d.settings, ...msg.settings }, now);
         const host = this.player(d.hostId);
         if (host.role !== 'spectator') host.role = d.settings.hostPlays ? 'player' : 'host';
         return { changed: true };
@@ -503,6 +508,87 @@ export class RoomCore {
     return changed;
   }
 
+  // ---------- Housekeeping ----------
+
+  // Short description for the site-wide list of rooms.
+  summary() {
+    const d = this.data;
+    const people = Object.values(d.players).filter((p) => p.status !== 'removed' && p.status !== 'left');
+    return {
+      code: d.code,
+      name: d.settings.eventName,
+      host: d.players[d.hostId]?.name || 'Host',
+      game: d.settings.game,
+      gameName: GAMES[d.settings.game].name,
+      format: d.settings.format,
+      phase: d.phase,
+      round: d.round,
+      players: people.filter((p) => p.role !== 'spectator').length,
+      online: people.filter((p) => p.connected).length,
+      locked: d.locked,
+      listed: !!d.settings.listed,
+      wrapping: !!d.wrapping,
+      lateJoin: d.settings.lateJoin,
+      startsAt: d.settings.startsAt || null,
+      createdAt: d.createdAt,
+      lastActive: d.lastActive || d.createdAt,
+    };
+  }
+
+  // Everything an admin may see about a room (never PINs or tokens).
+  adminView() {
+    const d = this.data;
+    return {
+      summary: this.summary(),
+      settings: d.settings,
+      players: d.order.map((id) => d.players[id]).map((p) => ({ id: p.id, name: p.name, role: p.role, status: p.status, score: p.score, connected: p.connected, isHost: p.id === d.hostId })),
+      tables: d.tables.map((t) => ({ n: t.n, ids: t.ids, result: t.result, ...MODULES[d.settings.game].summary(t.game) })),
+      activity: d.activity.slice(-40),
+      announcement: d.announcement || null,
+    };
+  }
+
+  // Actions from Housekeeping. Returns { ok, changed, pin?, kick?, error? }.
+  async adminAction(msg, now = Date.now()) {
+    const d = this.data;
+    switch (msg?.t) {
+      case 'resetHostPin': {
+        const pin = makePin(6);
+        d.hostPinHash = await hashSecret(pin, d.salt + ':host');
+        delete d.fails.host;
+        note(d, now, 'Host PIN was reset by an admin');
+        return { ok: true, changed: true, pin };
+      }
+      case 'lock':
+      case 'unlock':
+        d.locked = msg.t === 'lock';
+        note(d, now, d.locked ? 'Room locked by an admin' : 'Room unlocked by an admin');
+        return { ok: true, changed: true };
+      case 'announce': {
+        const text = typeof msg.text === 'string' ? msg.text.replace(/[\u0000-\u001f\u007f]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 160) : '';
+        d.announcement = text ? { text, at: now, admin: true } : null;
+        return { ok: true, changed: true };
+      }
+      case 'end':
+        if (d.phase !== 'finished') {
+          d.phase = 'finished';
+          for (const t of d.tables) t.deadline = null;
+          note(d, now, 'Event ended by an admin');
+        }
+        return { ok: true, changed: true };
+      case 'remove': {
+        const p = d.players[String(msg.id)];
+        if (!p || p.id === d.hostId) return { ok: false, error: "Can't remove that player." };
+        p.status = 'removed';
+        p.tokenHash = null;
+        note(d, now, `${p.name} was removed by an admin`);
+        this.resetDeadlinesFor(p.id, now);
+        return { ok: true, changed: true, kick: p.id };
+      }
+    }
+    return { ok: false, error: 'Unknown action.' };
+  }
+
   // ---------- what each person sees ----------
 
   viewFor(viewerId) {
@@ -528,7 +614,7 @@ export class RoomCore {
       t: 'state',
       now: Date.now(),
       code: d.code,
-      settings: { eventName: s.eventName, game: s.game, gameName: GAMES[s.game].name, tableSize: s.tableSize, format: s.format, matchups: s.matchups, rounds: s.rounds, points: s.points, lateJoin: s.lateJoin, spectators: s.spectators, hostPlays: s.hostPlays, cardBack: s.cardBack, maxPlayers: s.maxPlayers },
+      settings: { startsAt: s.startsAt || null, eventName: s.eventName, game: s.game, gameName: GAMES[s.game].name, tableSize: s.tableSize, format: s.format, matchups: s.matchups, rounds: s.rounds, points: s.points, lateJoin: s.lateJoin, spectators: s.spectators, hostPlays: s.hostPlays, cardBack: s.cardBack, maxPlayers: s.maxPlayers },
       phase: d.phase,
       round: d.round,
       locked: d.locked,

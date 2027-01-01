@@ -10,6 +10,35 @@ const RANK_ORDER = ['A', '2', '3', '4', '5', '6', '7', '8', '9', '10', 'J', 'Q',
 const rankOf = (card) => card.slice(0, -1);
 const ordinal = (n) => n + (['th', 'st', 'nd', 'rd'][(n % 100 - 20) % 10] || ['th', 'st', 'nd', 'rd'][n % 100] || 'th');
 
+// Scheduled start times, shown in each person's own time zone.
+function when(ms) {
+  const d = new Date(ms);
+  const days = (d - new Date()) / 86400000;
+  const opts = days > 6 ? { weekday: 'short', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' } : { weekday: 'long', hour: 'numeric', minute: '2-digit' };
+  return d.toLocaleString([], opts);
+}
+function countdown(ms) {
+  let s = Math.max(0, Math.round((ms - Date.now()) / 1000));
+  const d = Math.floor(s / 86400); s -= d * 86400;
+  const h = Math.floor(s / 3600); s -= h * 3600;
+  const m = Math.floor(s / 60);
+  if (d) return `${d} day${d === 1 ? '' : 's'} ${h} h`;
+  if (h) return `${h} h ${m} min`;
+  if (m) return `${m} min`;
+  return 'any moment now';
+}
+function calendarFile(code, name, startsAt) {
+  const stamp = (t) => new Date(t).toISOString().replace(/[-:]/g, '').replace(/\.\d{3}/, '');
+  const link = `${location.origin}/#/r/${code}`;
+  const ics = ['BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//ThereGameroom//EN', 'BEGIN:VEVENT', `UID:${code}-${startsAt}@theregameroom`, `DTSTAMP:${stamp(Date.now())}`, `DTSTART:${stamp(startsAt)}`, `DTEND:${stamp(startsAt + 2 * 3600000)}`,
+    `SUMMARY:${name.replace(/[,;\\]/g, ' ')} (ThereGameroom)`, `DESCRIPTION:Join with room code ${code}: ${link}`, `URL:${link}`, 'END:VEVENT', 'END:VCALENDAR'].join('\r\n');
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob([ics], { type: 'text/calendar' }));
+  a.download = `${name.replace(/[^a-z0-9]+/gi, '-').replace(/^-|-$/g, '') || 'game-night'}.ics`;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+}
+
 // ---------- saved things on this device ----------
 const store = {
   get(code) { try { return JSON.parse(localStorage.getItem('tgr:' + code)) || {}; } catch { return {}; } },
@@ -91,12 +120,26 @@ function route() {
   const params = new URLSearchParams(query || '');
   if (parts[0] !== 'r' && room) { room.close(); room = null; }
   keepAwake(false);
+  if (parts[0] === 'housekeeping') { document.title = 'Housekeeping · ThereGameroom'; return import('./housekeeping.js').then((m) => m.renderHousekeeping(app, toast)); }
+  if (parts[0] === 'events') return renderEvents();
   if (parts[0] === 'host') return renderHost();
   if (parts[0] === 'join') return renderJoin(params.get('code') || '');
   if (parts[0] === 'r' && parts[1]) return openRoom(parts[1].toUpperCase());
   return renderHome();
 }
 window.addEventListener('hashchange', route);
+
+// Site-wide banner set in Housekeeping.
+fetch('/api/site').then((r) => r.json()).then(({ banner }) => {
+  if (!banner) return;
+  const el = document.createElement('div');
+  el.className = 'announce';
+  el.style.background = 'linear-gradient(100deg,#3FE0D0,#2F8CFF)';
+  el.style.position = 'relative';
+  el.setAttribute('role', 'status');
+  el.innerHTML = `<span class="tagline">NEWS</span><span>${esc(banner)}</span>`;
+  document.body.prepend(el);
+}).catch(() => {});
 
 // One click handler for the whole page: elements say what they do with data-act.
 const actions = {};
@@ -128,9 +171,9 @@ function renderHome() {
         <a class="pill" href="#/join" style="background:#E6ECFF;margin-right:40px"><div class="in" style="background:var(--blue)">
           <div class="top"><span class="ico">${icon('key', 24)}</span><span class="name">Join with a code</span></div>
           <div class="sub">Got a code from your host? Jump in</div></div></a>
-        <div class="pill soon" style="background:#FFE6F0;margin-right:40px" aria-disabled="true"><div class="in" style="background:var(--pink)">
+        <a class="pill" href="#/events" style="background:#FFE6F0;margin-right:40px"><div class="in" style="background:var(--pink)">
           <div class="top"><span class="ico">${icon('globe', 24)}</span><span class="name">Browse open events</span></div>
-          <div class="sub">Coming soon</div></div></div>
+          <div class="sub">Find a game night that's happening now</div></div></a>
       </nav>
       <p class="muted" style="font-size:14px">No emails. No sign-ups. Works on your phone.</p>
     </div>
@@ -156,10 +199,30 @@ function renderHome() {
   </div>`;
 }
 
+// ---------- open events ----------
+async function renderEvents() {
+  document.title = 'Open events · ThereGameroom';
+  app.innerHTML = `<div class="wrap"><div class="topbar"><a class="logo" href="#/">ThereGameroom</a><a class="btn" href="#/host">Host an event</a></div><h1 style="font-size:40px;margin-bottom:18px">Open events</h1><p class="muted">Loading…</p></div>`;
+  let rooms = [];
+  try { rooms = (await (await fetch('/api/events')).json()).rooms || []; } catch { /* offline */ }
+  const grads = ['var(--teal)', 'var(--pink)', 'var(--violet)', 'var(--blue)', 'var(--lime)'];
+  const phase = { lobby: 'Starting soon', round: 'Playing', between: 'Between rounds' };
+  app.innerHTML = `<div class="wrap"><div class="topbar"><a class="logo" href="#/">ThereGameroom</a><a class="btn" href="#/host">Host an event</a></div>
+    <h1 style="font-size:40px;margin-bottom:6px">Open events</h1>
+    <p class="muted" style="margin-bottom:20px">Events whose hosts chose to list them. Others are code-only.</p>
+    ${rooms.length ? `<div class="grid" style="--min:260px">${rooms.map((r, i) => `<div class="glow" style="background:${grads[i % grads.length]}"><div class="panel stack" style="gap:8px">
+      <div class="row" style="justify-content:space-between"><span class="tag">${r.phase === 'lobby' && r.startsAt > Date.now() ? 'Upcoming · ' + esc(when(r.startsAt)) : (phase[r.phase] || '') + (r.phase === 'round' ? ' · round ' + r.round : '')}</span><span class="chip code">${esc(r.code)}</span></div>
+      <h2 style="font-size:24px">${esc(r.name)}</h2>
+      <div class="muted" style="font-size:14px">${esc(r.gameName)} · ${r.format === 'elim' ? 'Elimination' : 'Points'} · ${r.players} player${r.players === 1 ? '' : 's'} · host ${esc(r.host)}</div>
+      <a class="btn primary" href="#/r/${esc(r.code)}">${r.phase === 'lobby' ? (r.startsAt > Date.now() ? 'Sign up early' : 'Join') : r.lateJoin && r.format !== 'elim' ? 'Join the waiting room' : 'Watch'}</a>
+    </div></div>`).join('')}</div>` : '<div class="panel"><p class="muted">No open events right now. Why not host one?</p></div>'}
+  </div>`;
+}
+
 // ---------- host setup ----------
 const hostForm = {
   eventName: '', hostName: '', game: 'gofish', format: 'points', rounds: 5, tableSize: 4, matchups: 'shuffle',
-  locked: false, lateJoin: true, spectators: true, hostPlays: true, cardBack: 'classic', error: '', busy: false,
+  locked: false, lateJoin: true, spectators: true, hostPlays: true, listed: false, maxPlayers: 32, cardBack: 'classic', when: 'now', startsLocal: '', error: '', busy: false,
 };
 
 function renderHost() {
@@ -181,6 +244,12 @@ function renderHost() {
             <label class="field" style="flex:1 1 220px">Event name<input class="input" name="eventName" maxlength="40" value="${esc(f.eventName)}" placeholder="Friday Go Fish Cup"></label>
             <label class="field" style="flex:1 1 180px">Your name<input class="input" name="hostName" maxlength="20" required value="${esc(f.hostName)}" placeholder="e.g. Dealer Dan"></label>
           </div>
+          <div class="row">
+            <button type="button" class="btn ${f.when === 'now' ? 'blue' : ''}" data-act="hostSet" data-key="when" data-value="now">Start when I'm ready</button>
+            <button type="button" class="btn ${f.when === 'later' ? 'blue' : ''}" data-act="hostSet" data-key="when" data-value="later">Schedule for later</button>
+          </div>
+          ${f.when === 'later' ? `<label class="field">Starts at (your time, up to 7 days ahead)<input class="input" type="datetime-local" name="startsLocal" value="${esc(f.startsLocal || defaultStart())}" min="${localInput(Date.now() + 5 * 60000)}" max="${localInput(Date.now() + 7 * 86400000)}"></label>
+            <p class="muted" style="font-size:13px">You get the code and host PIN now, so you can share the event ahead of time. People can join early and wait in the lobby. Start it yourself when it's time.</p>` : ''}
           <div class="grid" style="--min:150px">
             ${GAME_LIST.map((g) => `<button type="button" class="choice" ${g.ready ? '' : 'disabled'} data-act="hostSet" data-key="game" data-value="${g.id}" aria-pressed="${f.game === g.id}" style="padding:0;overflow:hidden;--c:var(--panel)">
               <div style="height:56px;background:${g.grad};display:flex;align-items:center;justify-content:center;font-family:var(--display);font-weight:800;font-style:italic;font-size:24px">${esc(g.icon)}</div>
@@ -215,6 +284,9 @@ function renderHost() {
           ${toggle('lateJoin', 'Late joiners go to the waiting room', 'They get a seat when the next round starts')}
           ${toggle('spectators', 'Allow spectators', 'People can watch tables without playing')}
           ${toggle('hostPlays', 'I want to play too', 'Turn off to only run the event')}
+          ${toggle('listed', 'List on Open events', 'Anyone can find and join it. Off means code-only.')}
+          <div class="toggle-row"><div><div>Max players</div><div class="d">Up to 100. Extra people can still watch.</div></div>
+            <div class="stepper"><button type="button" data-act="hostStep" data-key="maxPlayers" data-d="-4" aria-label="Fewer players">−</button><output>${f.maxPlayers}</output><button type="button" data-act="hostStep" data-key="maxPlayers" data-d="4" aria-label="More players">+</button></div></div>
         </section>
         <section class="panel stack">
           <h2 style="font-size:24px"><span style="color:#8ED82B">5</span> Card back</h2>
@@ -227,7 +299,7 @@ function renderHost() {
         <h2 style="font-size:22px">Your event</h2>
         <div class="row muted" style="justify-content:space-between;font-size:14px">If ${n} people join <span style="color:var(--text)">${tables} table${tables === 1 ? '' : 's'}</span></div>
         ${f.error ? `<div class="error" role="alert">${esc(f.error)}</div>` : ''}
-        <button class="btn primary big wide" ${f.busy ? 'disabled' : ''}>${f.busy ? 'Creating…' : 'Create room'}</button>
+        <button class="btn primary big wide" ${f.busy ? 'disabled' : ''}>${f.busy ? 'Creating…' : f.when === 'later' ? 'Schedule event' : 'Create room'}</button>
         <p class="muted" style="font-size:12px;text-align:center">You'll get a 6-digit host PIN. Write it down: it lets you take back control on any device.</p>
       </div></aside>
     </form>
@@ -239,6 +311,18 @@ function saveHostInputs() {
   if (!form) return;
   hostForm.eventName = form.eventName.value;
   hostForm.hostName = form.hostName.value;
+  if (form.startsLocal) hostForm.startsLocal = form.startsLocal.value;
+}
+const pad = (n) => String(n).padStart(2, '0');
+function localInput(ms) {
+  const d = new Date(ms);
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
+function defaultStart() {
+  // Tomorrow at 8 PM.
+  const d = new Date(Date.now() + 86400000);
+  d.setHours(20, 0, 0, 0);
+  return localInput(d.getTime());
 }
 actions.hostSet = (d) => {
   saveHostInputs();
@@ -252,7 +336,7 @@ actions.hostSet = (d) => {
 actions.hostToggle = (d) => { saveHostInputs(); hostForm[d.key] = !hostForm[d.key]; renderHost(); };
 actions.hostStep = (d) => {
   saveHostInputs();
-  const limits = { rounds: [1, 20], tableSize: [2, GAME_LIST.find((x) => x.id === hostForm.game).max] };
+  const limits = { rounds: [1, 20], tableSize: [2, GAME_LIST.find((x) => x.id === hostForm.game).max], maxPlayers: [4, 100] };
   const [lo, hi] = limits[d.key];
   hostForm[d.key] = Math.max(lo, Math.min(hi, hostForm[d.key] + Number(d.d)));
   renderHost();
@@ -261,6 +345,11 @@ actions.createRoom = async (data) => {
   saveHostInputs();
   const f = hostForm;
   if (!f.hostName.trim()) { f.error = 'Please enter your name.'; return renderHost(); }
+  let startsAt = null;
+  if (f.when === 'later') {
+    startsAt = new Date(f.startsLocal || defaultStart()).getTime();
+    if (!(startsAt > Date.now() + 60000) || startsAt > Date.now() + 7 * 86400000) { f.error = 'Pick a start time between now and 7 days from now.'; return renderHost(); }
+  }
   f.busy = true; f.error = ''; renderHost();
   try {
     const res = await fetch('/api/rooms', {
@@ -268,7 +357,7 @@ actions.createRoom = async (data) => {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         hostName: f.hostName,
-        settings: { eventName: f.eventName, game: f.game, format: f.format, rounds: f.rounds, tableSize: f.tableSize, matchups: f.matchups, locked: f.locked, lateJoin: f.lateJoin, spectators: f.spectators, hostPlays: f.hostPlays, cardBack: f.cardBack },
+        settings: { eventName: f.eventName, game: f.game, format: f.format, rounds: f.rounds, tableSize: f.tableSize, matchups: f.matchups, locked: f.locked, lateJoin: f.lateJoin, spectators: f.spectators, hostPlays: f.hostPlays, listed: f.listed, maxPlayers: f.maxPlayers, cardBack: f.cardBack, startsAt },
       }),
     });
     const out = await res.json();
@@ -536,6 +625,7 @@ actions.help = () => { ui.help = true; renderRoom(); };
 actions.closeHelp = () => { ui.help = false; renderRoom(); };
 actions.tab = (d) => { ui.tab = d.tab; renderRoom(); };
 actions.closePin = () => { sessionStorage.removeItem('tgr:showHostPin'); sessionStorage.removeItem('tgr:showPin'); renderRoom(); };
+actions.addCalendar = () => calendarFile(room.code, room.state.settings.eventName, room.state.settings.startsAt);
 actions.copyLink = () => {
   const link = `${location.origin}/#/r/${room.code}`;
   navigator.clipboard?.writeText(link).then(() => toast('Invite link copied'), () => toast(link));
@@ -557,6 +647,7 @@ function pinDialog(saved) {
     <h2 style="font-size:28px">${hostNew ? 'Your host PIN' : 'Your rejoin PIN'}</h2>
     <div class="bigpin">${esc(hostNew ? saved.hostPin.replace(/(\d{3})(\d{3})/, '$1 $2') : saved.pin)}</div>
     <p class="muted">${hostNew ? 'Write this down. With the room code, it lets you take back host controls on any device.' : 'If your page closes, join again with the same name and this PIN.'}</p>
+    ${hostNew && room.state.settings.startsAt ? `<div class="panel" style="background:var(--bg)"><div>Scheduled for <b>${esc(when(room.state.settings.startsAt))}</b></div><div class="row" style="justify-content:center;margin-top:10px"><button class="btn" data-act="copyLink">Copy invite link</button><button class="btn" data-act="addCalendar">Add to calendar</button></div></div>` : ''}
     <button class="btn primary big" data-act="closePin">I've got it</button></div></div></div>`;
 }
 
@@ -584,9 +675,11 @@ function lobbyView() {
         <div style="font-size:14px;letter-spacing:1.5px;opacity:.9">${esc(s.settings.eventName.toUpperCase())} · ROOM CODE</div>
         <div style="font-family:var(--display);font-weight:800;font-size:clamp(56px,12vw,84px);line-height:1;letter-spacing:12px">${esc(s.code)}</div>
         <div class="row" style="gap:8px;margin-top:10px">${settingsChips()}</div>
+        ${s.settings.startsAt && s.settings.startsAt > Date.now() ? `<div style="margin-top:12px;font-size:18px">Starts <b>${esc(when(s.settings.startsAt))}</b> · in <span data-countdown="${s.settings.startsAt}">${countdown(s.settings.startsAt)}</span></div>` : ''}
       </div>
       <div class="stack" style="gap:10px">
         <button class="btn" style="background:#fff;color:#0B0E1A" data-act="copyLink">Copy invite link</button>
+        ${s.settings.startsAt && s.settings.startsAt > Date.now() ? '<button class="btn" style="background:rgba(0,0,0,.25);color:#fff" data-act="addCalendar">Add to calendar</button>' : ''}
         ${saved.pin || saved.hostPin ? `<div style="padding:10px 16px;border-radius:18px;background:rgba(0,0,0,.25)"><div style="font-size:12px">${you.isHost ? 'Your host PIN' : 'Your rejoin PIN'}</div><div style="font-family:var(--display);font-weight:800;font-size:26px;letter-spacing:6px">${esc(you.isHost ? (saved.hostPin || '').replace(/(\d{3})(\d{3})/, '$1 $2') : saved.pin)}</div></div>` : ''}
       </div>
     </section>
@@ -594,7 +687,7 @@ function lobbyView() {
       <div class="row" style="justify-content:space-between;margin-bottom:16px"><h2 style="font-size:26px">Who's here</h2><span class="muted">${count} playing${s.settings.maxPlayers ? ' · up to ' + s.settings.maxPlayers : ''}</span></div>
       <div class="people">${people.map((p) => `<div class="person">${avatar(p, 64)}<span>${esc(p.name)}</span><span class="role">${p.isHost ? 'HOST' : p.id === you.id ? 'YOU' : p.role === 'spectator' ? 'WATCHING' : ''}</span></div>`).join('')}</div>
     </section>
-    ${you.isHost ? hostControls('lobby') : `<section class="panel" style="text-align:center"><h2 style="font-size:22px">Waiting for the host to start…</h2><p class="muted" style="margin-top:6px">Hang out in There while everyone arrives.</p></section>`}
+    ${you.isHost ? hostControls('lobby') : `<section class="panel" style="text-align:center"><h2 style="font-size:22px">${s.settings.startsAt && s.settings.startsAt > Date.now() ? `See you ${esc(when(s.settings.startsAt))}!` : 'Waiting for the host to start…'}</h2><p class="muted" style="margin-top:6px">${s.settings.startsAt && s.settings.startsAt > Date.now() ? "You're on the list. Keep this link, or add it to your calendar." : 'Hang out in There while everyone arrives.'}</p></section>`}
   </div>`;
 }
 
@@ -614,7 +707,8 @@ actions.wrap = () => { if (confirm('Wrap up the event? Tables already playing ca
 function hostControls(where) {
   const s = room.state;
   const count = eligibleIds().length;
-  const startLabel = where === 'lobby' ? 'Start event and seat players' : `Start round ${s.round + 1}`;
+  const early = where === 'lobby' && s.settings.startsAt && s.settings.startsAt > Date.now();
+  const startLabel = where === 'lobby' ? (early ? 'Start early and seat players' : 'Start event and seat players') : `Start round ${s.round + 1}`;
   return `<section class="glow" style="background:var(--gold)"><div class="panel stack">
     <div class="row" style="justify-content:space-between"><h2 style="font-size:22px">Host controls</h2><span class="chip gold">ONLY YOU SEE THIS</span></div>
     <div class="row">
@@ -702,6 +796,7 @@ function timeLeft(deadline) {
 }
 
 function updateTimers() {
+  document.querySelectorAll('[data-countdown]').forEach((el) => { el.textContent = countdown(Number(el.dataset.countdown)); });
   document.querySelectorAll('[data-deadline]').forEach((el) => {
     const left = timeLeft(Number(el.dataset.deadline));
     if (left == null) return;

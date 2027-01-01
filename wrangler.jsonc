@@ -17,9 +17,24 @@
   // Each room is its own Durable Object: one small server per room code
   // that holds the players, the tables and the secret cards.
   "durable_objects": {
-    "bindings": [{ "name": "ROOMS", "class_name": "Room" }]
+    "bindings": [
+      { "name": "ROOMS", "class_name": "Room" },
+      // One site-wide list of rooms, for Housekeeping and Open events.
+      { "name": "DIRECTORY", "class_name": "Directory" }
+    ]
   },
-  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Room"] }],
+  "migrations": [
+    { "tag": "v1", "new_sqlite_classes": ["Room"] },
+    { "tag": "v2", "new_sqlite_classes": ["Directory"] }
+  ],
+
+  // Housekeeping: only these Discord accounts can sign in (comma separated).
+  // DISCORD_CLIENT_ID, DISCORD_CLIENT_SECRET and SESSION_SECRET are added in
+  // the Cloudflare dashboard (see README); keep_vars stops deploys wiping them.
+  "vars": {
+    "ADMIN_DISCORD_IDS": "216743344552935427"
+  },
+  "keep_vars": true,
 
   "observability": { "enabled": true }
 }
