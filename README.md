@@ -17,14 +17,17 @@ tables, runs the rounds and keeps score.
   (Points) or can watch (Elimination).
 - **Host dashboard:** every table at a glance, pause, lock, remove a
   player, end the event.
-- **Go Fish:** fully playable, with card animations and a How to play card.
-  Cards are kept on the server so nobody can peek.
+- **Games:** Go Fish, Crazy Eights, Connect Four, Battleship and Retro
+  Bowling, each with animations and a How to play card. Cards, fleets and
+  bowling results are decided on the server so nobody can peek or cheat.
+  Two-player games give an odd player a bye.
+- **Host tools:** announcement bar on everyone's screen, and Wrap up
+  (current games finish and count, no new rounds start).
 - **Turn timers:** if someone's phone locks or they leave, their turn is
   played for them after a short wait so the table keeps going.
 
-Coming next: Crazy Eights, Hidden Imposter, Doodle Guess, Connect Four,
-Quick Trivia, Retro Bowling, open events list, scheduled events, and the
-Housekeeping admin page (Discord sign-in).
+Coming next: Hidden Imposter, Doodle Guess, Quick Trivia, open events
+list, scheduled events, and the Housekeeping admin page (Discord sign-in).
 
 ## How it's built
 
@@ -32,9 +35,11 @@ Housekeeping admin page (Discord sign-in).
   website from `public/`.
 - `src/room-do.js`: one Durable Object per room code. Holds the room's
   data and everyone's live connection (WebSocket).
-- `src/core/`: all the rules as plain JavaScript (rooms, seating, Go Fish).
-  No Cloudflare code, so it is easy to test.
+- `src/core/`: all the rules as plain JavaScript (rooms, seating, games).
+  No Cloudflare code, so it is easy to test. Each game is a file in
+  `src/core/games/` with the same small set of functions (see `index.js`).
 - `public/`: the website. Plain HTML, CSS and JavaScript, no build step.
+  Each game's screen is in `public/games/`.
 - `test/`: automated tests (`npm test`).
 
 ## Deploying

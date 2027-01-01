@@ -29,13 +29,14 @@ export const BACK_COLORS = {
 export const backSrc = (name) => `/cardbacks/${BACK_COLORS[name] ? name : 'classic'}.svg`;
 
 export const GAME_LIST = [
-  { id: 'gofish', name: 'Go Fish', players: '2–6 per table', icon: 'GF', grad: 'linear-gradient(120deg,#12B8B0,#3FE0D0)', ready: true },
-  { id: 'crazy8', name: 'Crazy Eights', players: '2–6 per table', icon: '8', grad: 'linear-gradient(120deg,#FF4D8D,#FF8A3D)', ready: false },
+  { id: 'gofish', name: 'Go Fish', players: '2–6 per table', icon: 'GF', grad: 'linear-gradient(120deg,#12B8B0,#3FE0D0)', ready: true, max: 6 },
+  { id: 'crazy8', name: 'Crazy Eights', players: '2–6 per table', icon: '8', grad: 'linear-gradient(120deg,#FF4D8D,#FF8A3D)', ready: true, max: 6 },
+  { id: 'connect4', name: 'Connect Four', players: '2 per board', icon: 'C4', grad: 'linear-gradient(120deg,#2F8CFF,#6B5BFF)', ready: true, max: 2 },
+  { id: 'battleship', name: 'Battleship', players: '2 per board', icon: 'BS', grad: 'linear-gradient(120deg,#0E6BA8,#3FE0D0)', ready: true, max: 2 },
+  { id: 'bowling', name: 'Retro Bowling', players: '1–6 per lane', icon: 'B', grad: 'linear-gradient(120deg,#FF8A3D,#C04DFF)', ready: true, max: 6 },
   { id: 'imposter', name: 'Hidden Imposter', players: '4–10', icon: '?', grad: 'linear-gradient(120deg,#7B5CFF,#C04DFF)', ready: false },
   { id: 'doodle', name: 'Doodle Guess', players: '3–10', icon: 'Dg', grad: 'linear-gradient(120deg,#8ED82B,#14B88F)', ready: false },
-  { id: 'connect4', name: 'Connect Four', players: '2 per board', icon: 'C4', grad: 'linear-gradient(120deg,#2F8CFF,#6B5BFF)', ready: false },
   { id: 'trivia', name: 'Quick Trivia', players: '2–20', icon: 'Q', grad: 'linear-gradient(120deg,#FFB547,#FF4D8D)', ready: false },
-  { id: 'bowling', name: 'Retro Bowling', players: '1–6 per lane', icon: 'B', grad: 'linear-gradient(120deg,#FF8A3D,#C04DFF)', ready: false },
 ];
 
 export const HOW_TO = {
@@ -45,9 +46,49 @@ export const HOW_TO = {
       'Everyone starts with 5 cards (7 if there are only 2 or 3 players).',
       'On your turn, tap a card to pick a rank you hold, tap a player, then tap Ask.',
       'If they have any of that rank, they hand them all over and you go again.',
-      "If not, they say Go fish! and you draw from the pond. Draw the rank you asked for and you go again.",
+      'If not, they say Go fish! and you draw from the pond. Draw the rank you asked for and you go again.',
       'Collect all four of a rank to make a book.',
       'When every book is made, whoever has the most books wins the table.',
+    ],
+  },
+  crazy8: {
+    name: 'Crazy Eights',
+    steps: [
+      'Everyone starts with 5 cards (7 with 2 players).',
+      'On your turn, play a card that matches the top card by suit or by number. Cards you can play glow.',
+      'Eights are wild: play one anytime and pick the next suit.',
+      "Can't play? Tap Draw. If the new card fits you can play it, otherwise tap Pass.",
+      'First to get rid of every card wins. Everyone else is ranked by how many cards they have left.',
+    ],
+  },
+  connect4: {
+    name: 'Connect Four',
+    steps: [
+      'Two players take turns dropping a disc into a column.',
+      'Discs fall to the lowest empty space.',
+      'Get four of your discs in a row to win: across, up and down, or diagonally.',
+      'If the board fills up with no winner, it clears and you play again.',
+    ],
+  },
+  battleship: {
+    name: 'Battleship',
+    steps: [
+      'Place your five ships: tap a ship, then tap where it goes. Use Rotate to turn it, or Shuffle for a random fleet.',
+      'Tap Ready when you are happy. The battle starts when both players are ready.',
+      'Take turns firing at a square on their grid. An explosion means a hit, a dot means a miss.',
+      'Hit every square of a ship to sink it.',
+      'Sink the whole enemy fleet to win.',
+    ],
+  },
+  bowling: {
+    name: 'Retro Bowling',
+    steps: [
+      'When it is your throw, drag the ball up the lane and let go.',
+      'A faster swipe rolls harder. Where you start sets your line; curve your swipe to hook the ball.',
+      'Rolling into the "pocket", just beside the front pin, knocks down the most pins.',
+      'Each frame you get two balls to knock down all ten pins. Strike = all ten with the first ball, spare = all ten with two.',
+      'Three strikes in a row is a Turkey! Ten frames per game, and the highest score wins the lane.',
+      "Prefer buttons? Use the Aim, Hook and Power sliders and tap Roll.",
     ],
   },
 };

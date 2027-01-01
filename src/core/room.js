@@ -5,24 +5,27 @@
 
 import { makeId, makePin, makeToken, hashSecret, hashToken, cleanName, sameName, randomInt } from './util.js';
 import { shuffledTables, stayTables, manualTables } from './seating.js';
-import * as gofish from './gofish.js';
+import { MODULES } from './games/index.js';
 
 export const GAMES = {
-  gofish: { name: 'Go Fish', min: 2, max: 6, ready: true },
-  crazy8: { name: 'Crazy Eights', min: 2, max: 6, ready: false },
-  imposter: { name: 'Hidden Imposter', min: 4, max: 10, ready: false },
-  doodle: { name: 'Doodle Guess', min: 3, max: 10, ready: false },
-  connect4: { name: 'Connect Four', min: 2, max: 2, ready: false },
-  trivia: { name: 'Quick Trivia', min: 2, max: 20, ready: false },
-  bowling: { name: 'Retro Bowling', min: 1, max: 6, ready: false },
+  gofish: { name: 'Go Fish', min: 2, max: 6 },
+  crazy8: { name: 'Crazy Eights', min: 2, max: 6 },
+  connect4: { name: 'Connect Four', min: 2, max: 2 },
+  battleship: { name: 'Battleship', min: 2, max: 2 },
+  bowling: { name: 'Retro Bowling', min: 1, max: 6 },
+  imposter: { name: 'Hidden Imposter', min: 4, max: 10 },
+  doodle: { name: 'Doodle Guess', min: 3, max: 10 },
+  trivia: { name: 'Quick Trivia', min: 2, max: 20 },
 };
+for (const [id, g] of Object.entries(GAMES)) g.ready = !!MODULES[id];
 
 export const CARD_BACKS = ['classic', 'sunset', 'lime', 'midnight'];
 const COLORS = ['#FF8A7A', '#8FE0B0', '#5FA8FF', '#B6A6F7', '#F7A6D8', '#C8E27A', '#FFB547', '#3FE0D0'];
 
-const TURN_MS = 45_000; // time for a connected player to move
 const AWAY_TURN_MS = 15_000; // time before a disconnected player's turn is played for them
-const LEFT_TURN_MS = 3_000; // players who left or were removed
+const LEFT_TURN_MS = 3_000;
+// Message types that are moves in a game (everything else is a room action).
+const GAME_MOVES = new Set(['ask', 'draw', 'drop', 'play', 'pass', 'place', 'shuffle', 'ready', 'fire', 'throw']); // players who left or were removed
 const MAX_PIN_TRIES = 5;
 const PIN_LOCKOUT_MS = 10 * 60_000;
 
@@ -41,7 +44,7 @@ export function cleanSettings(raw = {}) {
   return {
     eventName: eventName || 'Game night',
     game,
-    tableSize: int(raw.tableSize, g.min, g.max, Math.min(4, g.max)),
+    tableSize: g.max === 2 ? 2 : int(raw.tableSize, Math.max(2, g.min), g.max, Math.min(4, g.max)),
     format: pick(raw.format, ['points', 'elim'], 'points'),
     matchups: pick(raw.matchups, ['shuffle', 'manual', 'stay'], 'shuffle'),
     rounds: int(raw.rounds, 1, 20, 5),
@@ -82,6 +85,8 @@ export async function createRoom(code, rawSettings, hostNameRaw, now = Date.now(
     lastTables: [],
     lastResults: null,
     champion: null,
+    wrapping: false,
+    byes: [],
     fails: {},
     activity: [],
   };
@@ -137,9 +142,7 @@ export class RoomCore {
     p.connected = connected;
     p.awaySince = connected ? null : now;
     // If it's their turn, shorten or restore their timer.
-    for (const t of this.data.tables) {
-      if (t.game && !t.game.over && gofish.currentPlayer(t.game) === id) this.resetDeadline(t, now);
-    }
+    this.resetDeadlinesFor(id, now);
   }
 
   // ---------- messages from players ----------
@@ -157,8 +160,6 @@ export class RoomCore {
     if (!me || me.status === 'removed') return { reply: err('Please join the room first.') };
 
     switch (msg.t) {
-      case 'ask': return this.gameAction(me, now, (g) => gofish.ask(g, me.id, String(msg.target), String(msg.rank)));
-      case 'draw': return this.gameAction(me, now, (g) => gofish.drawWhenStuck(g, me.id));
       case 'watch': {
         const n = Number(msg.table);
         me.watching = d.tables.some((t) => t.n === n) ? n : null;
@@ -177,6 +178,7 @@ export class RoomCore {
       }
     }
 
+    if (GAME_MOVES.has(msg.t)) return this.gameAction(me, msg, now);
     if (!this.isHost(me.id)) return { reply: err('Only the host can do that.') };
     switch (msg.t) {
       case 'lock': d.locked = !!msg.on; note(d, now, d.locked ? 'Room locked' : 'Room unlocked'); return { changed: true };
@@ -206,6 +208,19 @@ export class RoomCore {
       case 'nextRound':
         if (d.phase !== 'between') return { reply: err('Wait for every table to finish first.') };
         return this.startRound(now);
+      case 'announce': {
+        const text = typeof msg.text === 'string' ? msg.text.replace(/[\u0000-\u001f\u007f]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 160) : '';
+        d.announcement = text ? { text, at: now } : null;
+        if (text) note(d, now, `Announcement: ${text}`);
+        return { changed: true };
+      }
+      case 'wrap': {
+        if (d.phase === 'finished') return { reply: err('The event is already over.') };
+        d.wrapping = true;
+        note(d, now, 'Host is wrapping up: tables finish, no new rounds');
+        if (d.phase !== 'round') this.finishEvent(now);
+        return { changed: true };
+      }
       case 'endEvent':
         d.phase = 'finished';
         for (const t of d.tables) t.deadline = null;
@@ -273,6 +288,7 @@ export class RoomCore {
     }
 
     if (d.locked) return { reply: err('This room is locked. Ask the host to unlock it.') };
+    if (d.wrapping) return { reply: err('This event is wrapping up, so no new players can join.') };
     if (d.phase === 'finished') return { reply: err('This event has ended.') };
     const count = Object.values(d.players).filter((p) => p.status !== 'removed' && p.status !== 'left').length;
     if (count >= d.settings.maxPlayers) return { reply: err('This room is full.') };
@@ -331,32 +347,49 @@ export class RoomCore {
 
   startRound(now) {
     const d = this.data;
+    if (d.wrapping) return { reply: err('The event is wrapping up, so no new rounds can start.') };
+    const mod = MODULES[d.settings.game];
     const ids = this.eligible();
-    const min = GAMES[d.settings.game].min;
-    if (ids.length < min) return { reply: err(`You need at least ${min} players to start.`) };
+    const min = mod.meta.min;
+    if (ids.length < Math.max(2, min)) return { reply: err(`You need at least ${Math.max(2, min)} players to start.`) };
+    const size = mod.meta.max === 2 ? 2 : d.settings.tableSize;
     let groups;
-    if (d.settings.matchups === 'manual' && d.hostTables) groups = manualTables(d.hostTables, ids, d.settings.tableSize);
-    else if (d.settings.matchups === 'stay' && d.lastTables.length) groups = stayTables(d.lastTables, ids, d.settings.tableSize);
-    else groups = shuffledTables(ids, d.settings.tableSize);
+    if (d.settings.matchups === 'manual' && d.hostTables) groups = manualTables(d.hostTables, ids, size, min);
+    else if (d.settings.matchups === 'stay' && d.lastTables.length) groups = stayTables(d.lastTables, ids, size, undefined, min);
+    else groups = shuffledTables(ids, size, undefined, min);
+
+    // Two-player games can't seat an odd player out: they get a bye.
+    d.byes = [];
+    if (mod.meta.strictPairs) {
+      const fixed = [];
+      for (const gr of groups) {
+        const pool = gr.slice();
+        while (pool.length >= 2) fixed.push(pool.splice(0, 2));
+        d.byes.push(...pool);
+      }
+      while (d.byes.length >= 2) fixed.push(d.byes.splice(0, 2));
+      groups = fixed;
+    }
 
     for (const id of ids) d.players[id].status = 'active';
     d.round += 1;
     d.phase = 'round';
     d.lastResults = null;
-    d.tables = groups.map((group, i) => ({ n: i + 1, ids: group, game: gofish.createGoFish(group), deadline: null, result: null }));
+    d.tables = groups.map((group, i) => ({ n: i + 1, ids: group, game: mod.create(group, randomInt), deadline: null, result: null }));
     for (const t of d.tables) this.resetDeadline(t, now);
     d.lastTables = groups.map((g) => g.slice());
-    note(d, now, `Round ${d.round} started with ${ids.length} players at ${groups.length} table${groups.length === 1 ? '' : 's'}`);
+    const byeNote = d.byes.length ? ` (${d.byes.map((id) => d.players[id].name).join(', ')} has a bye)` : '';
+    note(d, now, `Round ${d.round} started with ${ids.length} players at ${groups.length} table${groups.length === 1 ? '' : 's'}${byeNote}`);
     return { changed: true };
   }
 
-  gameAction(me, now, fn) {
+  gameAction(me, msg, now) {
     const d = this.data;
     if (d.phase !== 'round') return { reply: err('No round is being played right now.') };
     if (d.paused) return { reply: err('The host paused the event.') };
     const t = d.tables.find((x) => x.ids.includes(me.id));
     if (!t || !t.game || t.game.over) return { reply: err("You're not playing at a table right now.") };
-    const r = fn(t.game);
+    const r = MODULES[d.settings.game].act(t.game, me.id, msg, randomInt);
     if (!r.ok) return { reply: err(r.error) };
     this.afterMove(t, now);
     return { changed: true };
@@ -370,10 +403,11 @@ export class RoomCore {
   finishTable(t, now) {
     const d = this.data;
     t.deadline = null;
-    const places = gofish.placements(t.game);
+    const places = MODULES[d.settings.game].placements(t.game);
     t.result = places.map((r) => ({
-      id: r.id, place: r.place, books: r.books,
-      points: d.settings.format === 'points' ? (d.settings.points[r.place - 1] ?? 0) : 0,
+      id: r.id, place: r.place, stat: r.stat,
+      // Two-player boards: a win scores, a loss doesn't.
+      points: d.settings.format !== 'points' ? 0 : MODULES[d.settings.game].meta.strictPairs && r.place > 1 ? 0 : (d.settings.points[r.place - 1] ?? 0),
     }));
     for (const r of t.result) {
       const p = d.players[r.id];
@@ -388,41 +422,59 @@ export class RoomCore {
   finishRound(now) {
     const d = this.data;
     const all = d.tables.flatMap((t) => t.result);
-    d.lastResults = { round: d.round, rows: all };
+    d.lastResults = { round: d.round, rows: all, byes: d.byes.slice() };
     if (d.settings.format === 'elim') {
+      // Table winners and anyone with a bye stay in.
       for (const r of all) if (r.place !== 1) d.players[r.id].status = 'out';
       const left = this.eligible();
-      if (left.length <= 1 || d.tables.length === 1) {
-        // One table left means that table's winner(s) are the champions.
-        d.champion = all.filter((r) => r.place === 1).map((r) => r.id);
+      if (left.length <= 1) {
+        d.champion = left.length ? left : all.filter((r) => r.place === 1).map((r) => r.id);
         d.phase = 'finished';
         note(d, now, `${d.champion.map((id) => d.players[id].name).join(' & ')} won the event!`);
         return;
       }
-    } else if (d.round >= d.settings.rounds) {
-      d.phase = 'finished';
-      const top = Math.max(...Object.values(d.players).map((p) => p.score));
-      d.champion = Object.values(d.players).filter((p) => p.role === 'player' && p.score === top).map((p) => p.id);
-      note(d, now, `Event over. ${d.champion.map((id) => d.players[id].name).join(' & ')} won!`);
+    }
+    if (d.wrapping || (d.settings.format === 'points' && d.round >= d.settings.rounds)) {
+      this.finishEvent(now);
       return;
     }
     d.phase = 'between';
     note(d, now, `Round ${d.round} finished`);
   }
 
+  finishEvent(now) {
+    const d = this.data;
+    d.phase = 'finished';
+    for (const t of d.tables) t.deadline = null;
+    if (d.settings.format === 'elim') {
+      // Wrapped up early: everyone still in shares the win.
+      d.champion = this.eligible();
+    } else {
+      const players = Object.values(d.players).filter((p) => p.role === 'player');
+      const top = Math.max(0, ...players.map((p) => p.score));
+      d.champion = top > 0 ? players.filter((p) => p.score === top).map((p) => p.id) : [];
+    }
+    const names = d.champion.map((id) => d.players[id].name).join(' & ');
+    note(d, now, names ? `Event over. ${names} won!` : 'Event over.');
+  }
+
   // ---------- turn timers ----------
 
   resetDeadline(t, now) {
-    if (!t.game || t.game.over || this.data.paused || this.data.phase !== 'round') { t.deadline = null; return; }
-    const p = this.player(gofish.currentPlayer(t.game));
-    let ms = TURN_MS;
-    if (!p || p.status === 'left' || p.status === 'removed') ms = LEFT_TURN_MS;
-    else if (!p.connected) ms = AWAY_TURN_MS;
+    const d = this.data;
+    const mod = MODULES[d.settings.game];
+    const waiting = t.game && !t.game.over ? mod.current(t.game) : [];
+    if (!waiting.length || d.paused || d.phase !== 'round') { t.deadline = null; return; }
+    let ms = mod.timeoutMs ? mod.timeoutMs(t.game) : mod.meta.turnMs;
+    const ps = waiting.map((id) => this.player(id));
+    if (ps.every((p) => !p || p.status === 'left' || p.status === 'removed')) ms = LEFT_TURN_MS;
+    else if (ps.some((p) => p && !p.connected)) ms = Math.min(ms, AWAY_TURN_MS);
     t.deadline = now + ms;
   }
 
   resetDeadlinesFor(id, now) {
-    for (const t of this.data.tables) if (t.game && !t.game.over && gofish.currentPlayer(t.game) === id) this.resetDeadline(t, now);
+    const mod = MODULES[this.data.settings.game];
+    for (const t of this.data.tables) if (t.game && !t.game.over && mod.current(t.game).includes(id)) this.resetDeadline(t, now);
   }
 
   nextAlarm() {
@@ -432,19 +484,21 @@ export class RoomCore {
 
   // Plays a move for anyone whose timer ran out. Returns true if anything changed.
   tick(now = Date.now()) {
+    const mod = MODULES[this.data.settings.game];
     let changed = false;
     for (const t of this.data.tables) {
       if (!t.deadline || t.deadline > now || !t.game || t.game.over) continue;
-      const id = gofish.currentPlayer(t.game);
-      const r = gofish.autoMove(t.game, id, randomInt);
-      if (r.ok) {
-        const p = this.player(id);
-        if (p) note(this.data, now, `${p.name}'s turn timed out, so a move was made for them`);
-        this.afterMove(t, now);
-        changed = true;
-      } else {
-        t.deadline = null;
+      let moved = false;
+      for (const id of mod.current(t.game)) {
+        if (t.game.over) break;
+        const r = mod.auto(t.game, id, randomInt);
+        if (r.ok) {
+          moved = true;
+          const p = this.player(id);
+          if (p) note(this.data, now, `${p.name}'s timer ran out, so a move was made for them`);
+        }
       }
+      if (moved) { this.afterMove(t, now); changed = true; } else t.deadline = null;
     }
     return changed;
   }
@@ -467,7 +521,7 @@ export class RoomCore {
       ids: t.ids,
       deadline: t.deadline,
       result: t.result,
-      game: gofish.viewFor(t.game, who),
+      game: MODULES[d.settings.game].view(t.game, who),
     };
     const s = d.settings;
     return {
@@ -479,10 +533,13 @@ export class RoomCore {
       round: d.round,
       locked: d.locked,
       paused: d.paused,
-      you: me ? { id: me.id, name: me.name, isHost: !!host, role: me.role, status: me.status, score: me.score, watching: me.watching } : null,
+      you: me ? { id: me.id, name: me.name, isHost: !!host, role: me.role, status: me.status, score: me.score, watching: me.watching, bye: d.phase === 'round' && d.byes.includes(me.id) } : null,
+      wrapping: d.wrapping,
+      announcement: d.announcement || null,
+      byes: d.phase === 'round' ? d.byes : [],
       players,
       names,
-      tables: d.tables.map((t) => ({ n: t.n, ids: t.ids, result: t.result, ...gofish.summary(t.game) })),
+      tables: d.tables.map((t) => ({ n: t.n, ids: t.ids, result: t.result, ...MODULES[d.settings.game].summary(t.game) })),
       myTable: myTable ? tableView(myTable, me.id) : null,
       watchTable: watchTable ? tableView(watchTable, null) : null,
       lastResults: d.lastResults,

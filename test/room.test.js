@@ -173,3 +173,77 @@ test('disconnected players get a shorter timer', async () => {
   const short = t.deadline - 6000;
   assert.ok(short < long);
 });
+
+test('every game runs a whole event through the room', async () => {
+  for (const game of ['gofish', 'crazy8', 'connect4', 'battleship', 'bowling']) {
+    for (const format of ['points', 'elim']) {
+      const { room, players } = await setup({ game, format, rounds: 2, tableSize: 3 }, ['A1', 'A2', 'A3', 'A4']);
+      await room.handle(players.Dan.id, { t: 'start' }, 6000);
+      let now = 7000;
+      let guard = 0;
+      while (room.data.phase !== 'finished') {
+        now = playOut(room, now);
+        if (room.data.phase === 'between') await room.handle(players.Dan.id, { t: 'nextRound' }, ++now);
+        assert.ok(++guard < 20, `${game}/${format} should finish`);
+      }
+      assert.ok(room.data.champion.length >= 1, `${game}/${format} has a winner`);
+    }
+  }
+});
+
+test('two-player games give the odd player a bye', async () => {
+  const { room, players } = await setup({ game: 'connect4', format: 'elim' }, ['A', 'B', 'C', 'D']); // 5 people
+  await room.handle(players.Dan.id, { t: 'start' }, 6000);
+  assert.equal(room.data.tables.length, 2);
+  assert.equal(room.data.byes.length, 1);
+  const bye = room.data.byes[0];
+  assert.equal(room.viewFor(bye).you.bye, true);
+  playOut(room);
+  assert.equal(room.data.players[bye].status, 'active', 'a bye moves on in elimination');
+});
+
+test('wrapping up lets tables finish but starts nothing new', async () => {
+  const { room, players } = await setup({ format: 'points', rounds: 5, tableSize: 2 }, ['Maya', 'Lou', 'Rosa']);
+  await room.handle(players.Dan.id, { t: 'start' }, 6000);
+  await room.handle(players.Dan.id, { t: 'wrap' }, 6500);
+  assert.equal(room.data.phase, 'round', 'tables keep playing');
+  let r = await room.handle(null, { t: 'join', name: 'Late' }, 6600);
+  assert.match(r.reply.message, /wrapping up/);
+  playOut(room);
+  assert.equal(room.data.phase, 'finished');
+  assert.ok(room.data.champion.length >= 1);
+  r = await room.handle(players.Dan.id, { t: 'nextRound' });
+  assert.equal(r.reply.t, 'error');
+});
+
+test('wrapping up between rounds ends the event right away', async () => {
+  const { room, players } = await setup({ format: 'points', rounds: 5, tableSize: 2 }, ['Maya', 'Lou', 'Rosa']);
+  await room.handle(players.Dan.id, { t: 'start' }, 6000);
+  const now = playOut(room);
+  assert.equal(room.data.phase, 'between');
+  await room.handle(players.Dan.id, { t: 'wrap' }, now + 1);
+  assert.equal(room.data.phase, 'finished');
+});
+
+test('game moves go to the right table', async () => {
+  const { room, players } = await setup({ game: 'battleship' }, ['Maya']);
+  await room.handle(players.Dan.id, { t: 'start' }, 6000);
+  await room.handle(players.Dan.id, { t: 'ready' }, 6001);
+  let v = room.viewFor(players.Maya.id);
+  assert.equal(v.myTable.game.sides.find((s) => s.id === players.Dan.id).ready, true);
+  await room.handle(players.Maya.id, { t: 'ready' }, 6002);
+  v = room.viewFor(players.Maya.id);
+  assert.equal(v.myTable.game.phase, 'battle');
+});
+
+test('hosts can post and clear an announcement', async () => {
+  const { room, players } = await setup();
+  let r = await room.handle(players.Maya.id, { t: 'announce', text: 'hi' });
+  assert.match(r.reply.message, /Only the host/);
+  await room.handle(players.Dan.id, { t: 'announce', text: '  Final round in 5 minutes!\n' }, 5000);
+  assert.equal(room.viewFor(players.Maya.id).announcement.text, 'Final round in 5 minutes!');
+  await room.handle(players.Dan.id, { t: 'announce', text: '' });
+  assert.equal(room.viewFor(players.Maya.id).announcement, null);
+  await room.handle(players.Dan.id, { t: 'announce', text: 'x'.repeat(500) });
+  assert.equal(room.viewFor(players.Maya.id).announcement.text.length, 160);
+});
