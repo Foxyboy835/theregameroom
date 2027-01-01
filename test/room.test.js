@@ -15,10 +15,11 @@ async function setup(settings = {}, names = ['Maya', 'Lou', 'Rosa']) {
   return { room, made, players };
 }
 
-// Plays every table to the end by letting the turn timers run out.
+// Plays every table to the end by marking everyone AFK so the bot plays.
 function playOut(room, start = 10_000) {
   let now = start;
   let guard = 0;
+  for (const p of Object.values(room.data.players)) room.setAfk(p, true, now, 'host');
   while (room.data.phase === 'round') {
     now = (room.nextAlarm() ?? now) + 1;
     room.tick(now);
@@ -162,16 +163,53 @@ test('real moves work through the room', async () => {
   assert.ok(bad.reply?.t === 'error' || bad.changed);
 });
 
-test('disconnected players get a shorter timer', async () => {
+test('no turn timers: nobody is rushed, even when disconnected', async () => {
+  const { room, players } = await setup({ tableSize: 4 }, ['Maya']);
+  await room.handle(players.Dan.id, { t: 'start' }, 6000);
+  const t = room.data.tables[0];
+  assert.equal(t.deadline, null);
+  room.setConnected(gofish.currentPlayer(t.game), false, 6000);
+  assert.equal(t.deadline, null);
+  assert.equal(room.nextAlarm(), null);
+  assert.equal(room.tick(10 * 60_000), false, 'nothing is played for them');
+});
+
+test('host marks a player AFK, the bot plays, and "I\'m back" tells the host', async () => {
   const { room, players } = await setup({ tableSize: 4 }, ['Maya']);
   await room.handle(players.Dan.id, { t: 'start' }, 6000);
   const t = room.data.tables[0];
   const turn = gofish.currentPlayer(t.game);
-  room.setConnected(turn, true, 6000);
-  const long = t.deadline - 6000;
-  room.setConnected(turn, false, 6000);
-  const short = t.deadline - 6000;
-  assert.ok(short < long);
+  // Only the host can mark someone AFK.
+  const other = turn === players.Maya.id ? players.Dan.id : players.Maya.id;
+  if (other !== players.Dan.id) assert.equal((await room.handle(other, { t: 'afk', id: turn, on: true }, 6500)).reply.t, 'error');
+  await room.handle(players.Dan.id, { t: 'afk', id: turn, on: true }, 7000);
+  assert.equal(room.player(turn).afk, true);
+  assert.ok(t.deadline > 7000, 'the bot is due to move');
+  const seq = t.game.seq ?? JSON.stringify(t.game).length;
+  assert.equal(room.tick(t.deadline), true, 'the bot moved');
+  assert.notEqual(t.game.seq ?? JSON.stringify(t.game).length, seq);
+  const view = room.viewFor(turn);
+  assert.equal(view.you.afk, true);
+  // They come back.
+  await room.handle(turn, { t: 'imBack' }, 9000);
+  assert.equal(room.player(turn).afk, false);
+  const hostView = room.viewFor(players.Dan.id);
+  assert.equal(hostView.host.backNotice.id, turn);
+  assert.ok(hostView.host.activity.some((a) => a.text.endsWith('is back')));
+  assert.equal(room.viewFor(players.Maya.id).host, null, 'only the host gets the notice');
+});
+
+test('making a move clears AFK', async () => {
+  const { room, players } = await setup({ tableSize: 4 }, ['Maya']);
+  await room.handle(players.Dan.id, { t: 'start' }, 6000);
+  const t = room.data.tables[0];
+  const turn = gofish.currentPlayer(t.game);
+  await room.handle(players.Dan.id, { t: 'afk', id: turn, on: true }, 7000);
+  const target = t.game.players.find((id) => id !== turn);
+  const rank = t.game.hands[turn][0].slice(0, -1);
+  const r = await room.handle(turn, { t: 'ask', target, rank }, 7500);
+  assert.equal(r.changed, true, JSON.stringify(r.reply));
+  assert.equal(room.player(turn).afk, false);
 });
 
 test('every game runs a whole event through the room', async () => {

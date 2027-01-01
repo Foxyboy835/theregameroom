@@ -282,3 +282,8 @@ label.field { display: flex; flex-direction: column; gap: 6px; font-size: 13px; 
 .final-score { display: flex; flex-direction: column; align-items: center; justify-content: center; min-width: 110px; padding: 10px 16px; border-radius: 18px; background: rgba(0, 0, 0, 0.28); }
 .final-score span { font-family: 'Press Start 2P', monospace; font-size: 9px; letter-spacing: 1px; opacity: 0.9; }
 .final-score b { font-family: var(--display); font-size: 48px; line-height: 1; margin-top: 6px; }
+
+/* ---------- AFK ---------- */
+.afk-banner { width: 100%; box-sizing: border-box; display: flex; align-items: center; justify-content: space-between; gap: 14px; flex-wrap: wrap; margin-bottom: 16px; padding: 14px 18px; border-radius: 20px; background: linear-gradient(110deg, #FFB547, #FF8A3D); color: #2A1200; font-size: 16px; animation: pop 0.4s ease; }
+.afk-banner .btn { background: #2A1200; color: #fff; }
+.afk-chip { background: #3A2A14; color: #FFD9A0; }

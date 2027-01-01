@@ -22,7 +22,10 @@ for (const [id, g] of Object.entries(GAMES)) g.ready = !!MODULES[id];
 export const CARD_BACKS = ['classic', 'sunset', 'lime', 'midnight'];
 const COLORS = ['#FF8A7A', '#8FE0B0', '#5FA8FF', '#B6A6F7', '#F7A6D8', '#C8E27A', '#FFB547', '#3FE0D0'];
 
-const AWAY_TURN_MS = 15_000; // time before a disconnected player's turn is played for them
+// There are no turn timers. The bot only plays for players the host marked
+// AFK, or who left the room, after a short pause so the move can be seen.
+const BOT_MS = 1_800;
+const BOT_MS_SLOW = 6_500; // games with long animations (bowling)
 const LEFT_TURN_MS = 3_000;
 // Message types that are moves in a game (everything else is a room action).
 const GAME_MOVES = new Set(['ask', 'draw', 'drop', 'play', 'pass', 'place', 'shuffle', 'ready', 'fire', 'throw']); // players who left or were removed
@@ -118,6 +121,7 @@ function newPlayer(data, id, name, now) {
     joinedAt: now,
     connected: false,
     awaySince: null,
+    afk: false, // marked AFK by the host: the bot plays their turns
     watching: null,
   };
 }
@@ -146,8 +150,6 @@ export class RoomCore {
     if (!p) return;
     p.connected = connected;
     p.awaySince = connected ? null : now;
-    // If it's their turn, shorten or restore their timer.
-    this.resetDeadlinesFor(id, now);
   }
 
   // ---------- messages from players ----------
@@ -181,9 +183,18 @@ export class RoomCore {
         if (me.status === 'left') me.status = d.phase === 'lobby' ? 'active' : this.lateStatus();
         return { changed: true };
       }
+      case 'imBack': {
+        if (!me.afk) return { changed: false };
+        this.setAfk(me, false, now, 'self');
+        return { changed: true };
+      }
     }
 
-    if (GAME_MOVES.has(msg.t)) return this.gameAction(me, msg, now);
+    if (GAME_MOVES.has(msg.t)) {
+      // Making a move means you're back.
+      if (me.afk) this.setAfk(me, false, now, 'self');
+      return this.gameAction(me, msg, now);
+    }
     if (!this.isHost(me.id)) return { reply: err('Only the host can do that.') };
     switch (msg.t) {
       case 'lock': d.locked = !!msg.on; note(d, now, d.locked ? 'Room locked' : 'Room unlocked'); return { changed: true };
@@ -231,6 +242,12 @@ export class RoomCore {
         for (const t of d.tables) t.deadline = null;
         note(d, now, 'Host ended the event');
         return { changed: true };
+      case 'afk': {
+        const p = this.player(String(msg.id));
+        if (!p || p.status === 'removed') return { reply: err("Can't find that player.") };
+        this.setAfk(p, !!msg.on, now, 'host');
+        return { changed: true };
+      }
       case 'remove': {
         const p = this.player(String(msg.id));
         if (!p || p.id === d.hostId) return { reply: err("Can't remove that player.") };
@@ -463,18 +480,35 @@ export class RoomCore {
     note(d, now, names ? `Event over. ${names} won!` : 'Event over.');
   }
 
-  // ---------- turn timers ----------
+  // ---------- AFK and the bot ----------
 
+  // Players the bot plays for: marked AFK, or gone from the room.
+  botPlays(id) {
+    const p = this.player(id);
+    return !p || p.afk || p.status === 'left' || p.status === 'removed';
+  }
+
+  setAfk(p, on, now, by) {
+    const d = this.data;
+    if (p.afk === on) return;
+    p.afk = on;
+    if (on) note(d, now, `${p.name} was marked AFK. The bot is playing for them`);
+    else if (by === 'self') {
+      note(d, now, `${p.name} is back`);
+      d.backNotice = { id: p.id, at: now }; // pops up on the host's screen
+    } else note(d, now, `${p.name} is no longer marked AFK`);
+    this.resetDeadlinesFor(p.id, now);
+  }
+
+  // t.deadline is only set when the bot is due to move for someone.
   resetDeadline(t, now) {
     const d = this.data;
     const mod = MODULES[d.settings.game];
     const waiting = t.game && !t.game.over ? mod.current(t.game) : [];
-    if (!waiting.length || d.paused || d.phase !== 'round') { t.deadline = null; return; }
-    let ms = mod.timeoutMs ? mod.timeoutMs(t.game) : mod.meta.turnMs;
-    const ps = waiting.map((id) => this.player(id));
-    if (ps.every((p) => !p || p.status === 'left' || p.status === 'removed')) ms = LEFT_TURN_MS;
-    else if (ps.some((p) => p && !p.connected)) ms = Math.min(ms, AWAY_TURN_MS);
-    t.deadline = now + ms;
+    const bots = waiting.filter((id) => this.botPlays(id));
+    if (!bots.length || d.paused || d.phase !== 'round') { t.deadline = null; return; }
+    const gone = bots.every((id) => { const p = this.player(id); return !p || p.status === 'left' || p.status === 'removed'; });
+    t.deadline = now + (d.settings.game === 'bowling' ? BOT_MS_SLOW : gone ? LEFT_TURN_MS : BOT_MS);
   }
 
   resetDeadlinesFor(id, now) {
@@ -487,7 +521,7 @@ export class RoomCore {
     return times.length ? Math.min(...times) : null;
   }
 
-  // Plays a move for anyone whose timer ran out. Returns true if anything changed.
+  // The bot moves for AFK or departed players whose move is due. Returns true if anything changed.
   tick(now = Date.now()) {
     const mod = MODULES[this.data.settings.game];
     let changed = false;
@@ -496,12 +530,9 @@ export class RoomCore {
       let moved = false;
       for (const id of mod.current(t.game)) {
         if (t.game.over) break;
+        if (!this.botPlays(id)) continue;
         const r = mod.auto(t.game, id, randomInt);
-        if (r.ok) {
-          moved = true;
-          const p = this.player(id);
-          if (p) note(this.data, now, `${p.name}'s timer ran out, so a move was made for them`);
-        }
+        if (r.ok) moved = true;
       }
       if (moved) { this.afterMove(t, now); changed = true; } else t.deadline = null;
     }
@@ -598,14 +629,13 @@ export class RoomCore {
     const names = {};
     const players = d.order.map((id) => d.players[id]).filter((p) => p.status !== 'removed').map((p) => {
       names[p.id] = p.name;
-      return { id: p.id, name: p.name, color: p.color, role: p.role, status: p.status, score: p.score, wins: p.wins, connected: p.connected, isHost: p.id === d.hostId };
+      return { id: p.id, name: p.name, color: p.color, role: p.role, status: p.status, score: p.score, wins: p.wins, connected: p.connected, afk: !!p.afk, isHost: p.id === d.hostId };
     });
     const myTable = me ? d.tables.find((t) => t.ids.includes(me.id)) : null;
     const watchTable = me && !myTable && me.watching ? d.tables.find((t) => t.n === me.watching) : null;
     const tableView = (t, who) => t && {
       n: t.n,
       ids: t.ids,
-      deadline: t.deadline,
       result: t.result,
       game: MODULES[d.settings.game].view(t.game, who),
     };
@@ -619,7 +649,7 @@ export class RoomCore {
       round: d.round,
       locked: d.locked,
       paused: d.paused,
-      you: me ? { id: me.id, name: me.name, isHost: !!host, role: me.role, status: me.status, score: me.score, watching: me.watching, bye: d.phase === 'round' && d.byes.includes(me.id) } : null,
+      you: me ? { id: me.id, name: me.name, isHost: !!host, role: me.role, status: me.status, score: me.score, afk: !!me.afk, watching: me.watching, bye: d.phase === 'round' && d.byes.includes(me.id) } : null,
       wrapping: d.wrapping,
       announcement: d.announcement || null,
       byes: d.phase === 'round' ? d.byes : [],
@@ -631,7 +661,7 @@ export class RoomCore {
       lastResults: d.lastResults,
       champion: d.champion,
       waiting: players.filter((p) => p.status === 'waiting').map((p) => p.id),
-      host: host ? { activity: d.activity.slice(-15), hostTables: d.hostTables } : null,
+      host: host ? { activity: d.activity.slice(-15), hostTables: d.hostTables, backNotice: d.backNotice || null } : null,
     };
   }
 }
