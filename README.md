@@ -57,14 +57,13 @@ One-time setup:
      copy the **Client Secret**.
    - Under **Redirects**, add `https://theregameroom.com/api/admin/callback`
      and save.
-2. **Your Discord user ID:** in Discord, go to Settings → Advanced and turn
-   on **Developer Mode**. Then right-click your name and choose
-   **Copy User ID**.
+2. **Who can sign in:** the allowed Discord user IDs are in
+   `wrangler.jsonc` under `ADMIN_DISCORD_IDS` (comma separated). To find an
+   ID: Discord Settings → Advanced → **Developer Mode** on, then
+   right-click the name → **Copy User ID**.
 3. **Cloudflare:** Workers & Pages → theregameroom → Settings →
    **Variables and Secrets** → Add:
    - `DISCORD_CLIENT_ID`: the Client ID (Type: Text)
-   - `ADMIN_DISCORD_IDS`: your user ID (Text). Several admins: separate
-     with commas.
    - `DISCORD_CLIENT_SECRET`: the Client Secret (Type: **Secret**)
    - `SESSION_SECRET`: a long random password you make up (Type: **Secret**)
 

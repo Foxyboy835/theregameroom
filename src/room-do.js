@@ -27,9 +27,11 @@ export class Room extends DurableObject {
       const body = await request.json();
       const made = await createRoom(body.code, body.settings || {}, body.hostName);
       this.core = new RoomCore(made.data);
+      this.core.data.lastActive = Date.now();
       await this.save();
+      await this.scheduleAlarm();
       await this.maybeReport();
-      return Response.json({ code: body.code, hostPin: made.hostPin, hostToken: made.hostToken });
+      return Response.json({ code: body.code, hostPin: made.hostPin, hostToken: made.hostToken, startsAt: made.data.settings.startsAt });
     }
 
     if (url.pathname === '/info') {
@@ -129,7 +131,7 @@ export class Room extends DurableObject {
     if (!this.core) return;
     const now = Date.now();
     const lastActive = this.core.data.lastActive || this.core.data.createdAt;
-    if (this.ctx.getWebSockets().length === 0 && now - lastActive > IDLE_CLEANUP_MS) {
+    if (this.ctx.getWebSockets().length === 0 && now >= this.cleanupAt() && now - lastActive > IDLE_CLEANUP_MS) {
       const code = this.core.data.code;
       this.core = null;
       await this.ctx.storage.deleteAll();
@@ -169,6 +171,14 @@ export class Room extends DurableObject {
     } catch { /* the list is a convenience; never break the room for it */ }
   }
 
+  // Rooms are deleted a day after the last activity, or for scheduled
+  // events, no sooner than a day after the planned start.
+  cleanupAt() {
+    const d = this.core.data;
+    const idle = (d.lastActive || d.createdAt || Date.now()) + IDLE_CLEANUP_MS;
+    return d.settings.startsAt && d.phase === 'lobby' ? Math.max(idle, d.settings.startsAt + IDLE_CLEANUP_MS) : idle;
+  }
+
   async save() {
     await this.ctx.storage.put('room', this.core.data);
   }
@@ -183,7 +193,7 @@ export class Room extends DurableObject {
 
   async scheduleAlarm() {
     const turn = this.core.nextAlarm();
-    const cleanup = (this.core.data.lastActive || Date.now()) + IDLE_CLEANUP_MS;
+    const cleanup = this.cleanupAt();
     await this.ctx.storage.setAlarm(turn ? Math.min(turn, cleanup) : cleanup);
   }
 }

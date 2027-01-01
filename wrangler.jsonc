@@ -28,8 +28,12 @@
     { "tag": "v2", "new_sqlite_classes": ["Directory"] }
   ],
 
-  // Housekeeping sign-in settings are added in the Cloudflare dashboard
-  // (see README). keep_vars stops deploys from wiping them.
+  // Housekeeping: only these Discord accounts can sign in (comma separated).
+  // DISCORD_CLIENT_ID, DISCORD_CLIENT_SECRET and SESSION_SECRET are added in
+  // the Cloudflare dashboard (see README); keep_vars stops deploys wiping them.
+  "vars": {
+    "ADMIN_DISCORD_IDS": "216743344552935427"
+  },
   "keep_vars": true,
 
   "observability": { "enabled": true }

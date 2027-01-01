@@ -247,3 +247,20 @@ test('hosts can post and clear an announcement', async () => {
   await room.handle(players.Dan.id, { t: 'announce', text: 'x'.repeat(500) });
   assert.equal(room.viewFor(players.Maya.id).announcement.text.length, 160);
 });
+
+test('events can be scheduled up to a week ahead', async () => {
+  const now = Date.now();
+  const day = 86400000;
+  let made = await createRoom('SCH1', { startsAt: now + 2 * day }, 'Dan', now);
+  assert.equal(made.data.settings.startsAt, now + 2 * day);
+  made = await createRoom('SCH2', { startsAt: now + 9 * day }, 'Dan', now);
+  assert.equal(made.data.settings.startsAt, null, 'more than a week ahead is refused');
+  made = await createRoom('SCH3', { startsAt: now - 1000 }, 'Dan', now);
+  assert.equal(made.data.settings.startsAt, null, 'the past is refused');
+  // People can join a scheduled event early and wait in the lobby.
+  const s = await createRoom('SCH4', { startsAt: now + day }, 'Dan', now);
+  const room = new RoomCore(s.data);
+  const r = await room.handle(null, { t: 'join', name: 'Early Bird' }, now + 1000);
+  assert.equal(r.reply.t, 'welcome');
+  assert.equal(room.viewFor(r.bind).settings.startsAt, now + day);
+});

@@ -76,7 +76,7 @@ function render(app, toast) {
       ${stat('Live events', live.length, 'var(--teal)')}
       ${stat('People online', online, 'var(--blue)')}
       ${stat('Players in live events', live.reduce((n, r) => n + r.players, 0), 'var(--violet)')}
-      ${stat('Listed publicly', live.filter((r) => r.listed).length, 'var(--pink)')}
+      ${stat('Scheduled ahead', live.filter((r) => r.phase === 'lobby' && r.startsAt > Date.now()).length, 'var(--pink)')}
     </div>
     <div class="row" style="align-items:flex-start;gap:20px;margin-top:20px">
       <section class="panel" style="flex:999 1 620px;min-width:0">
@@ -92,7 +92,7 @@ function render(app, toast) {
           ${rooms.length ? rooms.map((r) => `<button class="list-row" style="width:100%;border:2px solid ${st.open === r.code ? '#C04DFF' : 'transparent'};text-align:left;cursor:pointer;color:inherit" data-hk="open" data-code="${esc(r.code)}">
             <span style="width:70px;letter-spacing:2px;color:#3FE0D0">${esc(r.code)}</span>
             <span style="flex:2;min-width:0">${esc(r.name)}<br><span class="muted" style="font-size:12px">${esc(r.gameName)} · host ${esc(r.host)}</span></span>
-            <span style="width:120px"><span class="tag" style="${r.phase === 'finished' ? '' : 'background:#3FE0D0;color:#06201E'}">${PHASE[r.phase]}${r.phase === 'round' ? ' ' + r.round : ''}</span></span>
+            <span style="width:120px"><span class="tag" style="${r.phase === 'finished' ? '' : 'background:#3FE0D0;color:#06201E'}">${r.phase === 'lobby' && r.startsAt > Date.now() ? 'Scheduled' : PHASE[r.phase]}${r.phase === 'round' ? ' ' + r.round : ''}</span>${r.phase === 'lobby' && r.startsAt > Date.now() ? `<br><span class="muted" style="font-size:11px">${new Date(r.startsAt).toLocaleString([], { weekday: 'short', hour: 'numeric', minute: '2-digit' })}</span>` : ''}</span>
             <span style="width:110px;font-size:13px">${r.players} player${r.players === 1 ? '' : 's'}<br><span class="muted">${r.online} online</span></span>
             <span style="width:90px;font-size:12px" class="muted">${ago(r.lastActive)}</span>
             <span style="width:70px;font-size:12px">${r.locked ? 'Locked' : r.listed ? 'Listed' : ''}</span>

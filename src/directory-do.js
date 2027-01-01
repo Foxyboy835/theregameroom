@@ -20,7 +20,8 @@ export class Directory extends DurableObject {
   prune(now = Date.now()) {
     let changed = false;
     for (const [code, r] of Object.entries(this.rooms)) {
-      if (now - (r.lastActive || 0) > FORGET_AFTER_MS) { delete this.rooms[code]; changed = true; }
+      const keepUntil = Math.max((r.lastActive || 0), r.startsAt || 0) + FORGET_AFTER_MS;
+      if (now > keepUntil) { delete this.rooms[code]; changed = true; }
     }
     return changed;
   }
@@ -43,8 +44,13 @@ export class Directory extends DurableObject {
     if (url.pathname === '/public') {
       const rooms = Object.values(this.rooms)
         .filter((r) => r.listed && r.phase !== 'finished' && !r.locked && !r.wrapping)
-        .sort((a, b) => (b.online || 0) - (a.online || 0))
-        .map(({ code, name, host, gameName, format, phase, round, players, lateJoin }) => ({ code, name, host, gameName, format, phase, round, players, lateJoin }));
+        // Happening now first (busiest first), then upcoming by start time.
+        .sort((a, b) => {
+          const au = a.phase === 'lobby' && a.startsAt > Date.now(); const bu = b.phase === 'lobby' && b.startsAt > Date.now();
+          if (au !== bu) return au ? 1 : -1;
+          return au ? a.startsAt - b.startsAt : (b.online || 0) - (a.online || 0);
+        })
+        .map(({ code, name, host, gameName, format, phase, round, players, lateJoin, startsAt }) => ({ code, name, host, gameName, format, phase, round, players, lateJoin, startsAt }));
       return Response.json({ rooms });
     }
     if (url.pathname === '/site') {

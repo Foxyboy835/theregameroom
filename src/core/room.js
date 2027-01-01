@@ -31,7 +31,9 @@ const PIN_LOCKOUT_MS = 10 * 60_000;
 
 // ---------- creating a room ----------
 
-export function cleanSettings(raw = {}) {
+export const MAX_SCHEDULE_MS = 7 * 24 * 60 * 60_000;
+
+export function cleanSettings(raw = {}, now = Date.now()) {
   const pick = (v, allowed, d) => (allowed.includes(v) ? v : d);
   const int = (v, lo, hi, d) => (Number.isInteger(v) && v >= lo && v <= hi ? v : d);
   const game = pick(raw.game, Object.keys(GAMES).filter((k) => GAMES[k].ready), 'gofish');
@@ -54,6 +56,8 @@ export function cleanSettings(raw = {}) {
     hostPlays: raw.hostPlays !== false,
     maxPlayers: int(raw.maxPlayers, 2, 100, 32),
     listed: raw.listed === true,
+    // Scheduled events: a start time up to 7 days ahead (null = starts when the host is ready).
+    startsAt: Number.isFinite(raw.startsAt) && raw.startsAt > now + 60_000 && raw.startsAt <= now + MAX_SCHEDULE_MS + 60_000 ? Math.round(raw.startsAt) : null,
     cardBack: pick(raw.cardBack, CARD_BACKS, 'classic'),
   };
 }
@@ -61,7 +65,7 @@ export function cleanSettings(raw = {}) {
 // Returns { data, hostPin, hostToken }. The PIN and token are shown to the
 // host once; only their hashes are kept.
 export async function createRoom(code, rawSettings, hostNameRaw, now = Date.now()) {
-  const settings = cleanSettings(rawSettings);
+  const settings = cleanSettings(rawSettings, now);
   const hostName = cleanName(hostNameRaw) || 'Host';
   const salt = makeId();
   const hostPin = makePin(6);
@@ -191,7 +195,7 @@ export class RoomCore {
       }
       case 'settings': {
         if (d.phase !== 'lobby') return { reply: err('Settings can only change before the event starts.') };
-        d.settings = cleanSettings({ ...d.settings, ...msg.settings });
+        d.settings = cleanSettings({ ...d.settings, ...msg.settings }, now);
         const host = this.player(d.hostId);
         if (host.role !== 'spectator') host.role = d.settings.hostPlays ? 'player' : 'host';
         return { changed: true };
@@ -525,6 +529,7 @@ export class RoomCore {
       listed: !!d.settings.listed,
       wrapping: !!d.wrapping,
       lateJoin: d.settings.lateJoin,
+      startsAt: d.settings.startsAt || null,
       createdAt: d.createdAt,
       lastActive: d.lastActive || d.createdAt,
     };
@@ -609,7 +614,7 @@ export class RoomCore {
       t: 'state',
       now: Date.now(),
       code: d.code,
-      settings: { eventName: s.eventName, game: s.game, gameName: GAMES[s.game].name, tableSize: s.tableSize, format: s.format, matchups: s.matchups, rounds: s.rounds, points: s.points, lateJoin: s.lateJoin, spectators: s.spectators, hostPlays: s.hostPlays, cardBack: s.cardBack, maxPlayers: s.maxPlayers },
+      settings: { startsAt: s.startsAt || null, eventName: s.eventName, game: s.game, gameName: GAMES[s.game].name, tableSize: s.tableSize, format: s.format, matchups: s.matchups, rounds: s.rounds, points: s.points, lateJoin: s.lateJoin, spectators: s.spectators, hostPlays: s.hostPlays, cardBack: s.cardBack, maxPlayers: s.maxPlayers },
       phase: d.phase,
       round: d.round,
       locked: d.locked,
