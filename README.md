@@ -23,10 +23,12 @@ tables, runs the rounds and keeps score.
   Two-player games give an odd player a bye.
 - **Host tools:** announcement bar on everyone's screen, and Wrap up
   (current games finish and count, no new rounds start).
-- **Turn timers:** if someone's phone locks or they leave, their turn is
-  played for them after a short wait so the table keeps going.
+- **No turn timers:** nobody gets rushed. If someone wanders off, the
+  host marks them **AFK** from the dashboard and the bot takes their turns.
+  When they return they press **I'm back** (or just make a move) and the
+  host gets a pop-up. Players who leave the room are played by the bot.
 
-Coming next: Hidden Imposter, Doodle Guess, Quick Trivia, open events
+Coming next: Hidden Imposter, Doodle Guess, Crokinole
 list, scheduled events, and the Housekeeping admin page (Discord sign-in).
 
 ## How it's built

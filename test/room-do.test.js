@@ -76,7 +76,6 @@ test('a game night through the Durable Object', async () => {
   const mayaState = maya.last('state');
   assert.equal(mayaState.phase, 'round');
   assert.equal(mayaState.myTable.game.hand.length, 7);
-  assert.ok(ctx.storage._alarm, 'a turn timer is scheduled');
 
   // Maya refreshes: old socket closes, a new one resumes with her token.
   maya.close();

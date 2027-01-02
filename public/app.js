@@ -594,22 +594,27 @@ function renderRoom() {
   if (ui.lastStatus === 'waiting' && s.myTable) { beep('seat'); toast("You've got a seat! Your table is starting."); }
   ui.lastStatus = you.status;
   if (s.phase === 'finished' && ui.lastPhase && ui.lastPhase !== 'finished') { confetti(); if (s.champion?.includes(you.id)) beep('win'); }
+  const back = s.host?.backNotice;
+  if (back && ui.lastBackAt !== undefined && back.at > (ui.lastBackAt || 0)) { toast(`${name(back.id)} is back!`); beep('seat'); }
+  ui.lastBackAt = back ? back.at : (ui.lastBackAt || 0);
   if (s.phase !== ui.lastPhase) { ui.plan = null; ui.pick = null; }
   ui.lastPhase = s.phase;
   keepAwake(s.phase === 'round');
 
   let body;
   if (s.phase === 'lobby') body = lobbyView();
+  else if (s.phase !== 'round' && heldTable()) body = tableView(s.myTable, true);
   else if (s.phase === 'round') body = roundView();
   else if (s.phase === 'between') body = betweenView();
   else body = finishedView();
 
   const saved = store.get(s.code);
-  const hostTabs = you.isHost && s.phase === 'round' && s.myTable
+  const hostTabs = you.isHost && s.phase === 'round' && activeTable()
     ? `<div class="row"><button class="btn ${ui.tab === 'table' ? 'blue' : ''}" data-act="tab" data-tab="table">My table</button><button class="btn ${ui.tab === 'dash' ? 'blue' : ''}" data-act="tab" data-tab="dash">Host dashboard</button></div>` : '';
   const bar = s.announcement ? `<div class="announce" role="status"><span class="tagline">HOST</span><span>${esc(s.announcement.text)}</span></div>` : '';
   const wrapNote = s.wrapping && s.phase === 'round' ? '<div class="error" style="background:#3A2A14;color:#FFD9A0;margin-bottom:14px">The host is wrapping up: finish your game for the final scores. No new rounds will start.</div>' : '';
-  app.innerHTML = `${bar}<div class="wrap">${roomHeader(hostTabs)}${wrapNote}${body}</div>${ui.help ? helpDialog() : ''}${pinDialog(saved)}`;
+  const afkNote = you.afk && s.phase !== 'lobby' && s.phase !== 'finished' ? `<div class="afk-banner" role="alert"><div><b>You're marked AFK.</b> The bot is taking your turns until you're back.</div><button class="btn big" data-act="imBack">I'm back</button></div>` : '';
+  app.innerHTML = `${bar}<div class="wrap">${roomHeader(hostTabs)}${afkNote}${wrapNote}${body}</div>${ui.help ? helpDialog() : ''}${pinDialog(saved)}`;
   afterRender();
 }
 
@@ -816,17 +821,34 @@ actions.planAuto = () => {
 };
 
 // ---------- during a round ----------
+// A finished game stays on screen (so its last move can play out) until the
+// player presses "Back to lobby".
+const tableKey = () => `${room.state.round}:${room.state.myTable?.n}`;
+ui.leftTable = ui.leftTable || {};
+function heldTable() {
+  const t = room.state.myTable;
+  return !!(t && t.game.over && !ui.leftTable[tableKey()]);
+}
+function activeTable() {
+  const t = room.state.myTable;
+  return t && (!t.game.over || heldTable()) ? t : null;
+}
+actions.backToLobby = () => { ui.leftTable[tableKey()] = true; ui.tab = 'table'; renderRoom(); scrollTo(0, 0); };
+
 function roundView() {
   const s = room.state;
   const you = s.you;
-  if (you.isHost && (!s.myTable || ui.tab === 'dash')) return dashboardView();
-  if (s.myTable) return tableView(s.myTable, true);
+  const mine = activeTable();
+  if (you.isHost && (!mine || ui.tab === 'dash')) return dashboardView();
+  if (mine) return tableView(mine, true);
   if (you.bye && !s.watchTable) return `<div class="stack"><section class="banner violet"><div style="font-size:13px;letter-spacing:1.5px;opacity:.92">BYE ROUND</div><h1 style="font-size:clamp(28px,5vw,38px);margin-top:6px">You have a bye this round.</h1><p style="margin-top:8px">There was an odd number of players, so you sit this one out${s.settings.format === 'elim' ? ' and move on to the next round automatically' : ''}. You'll be back in next round.</p></section><section class="panel"><h2 class="section-title">Boards right now</h2>${tablesGrid(true)}</section></div>`;
   if (s.watchTable) return `<div class="row" style="margin-bottom:12px"><button class="btn" data-act="watch" data-n="">← Back</button><span class="muted">Watching table ${s.watchTable.n}</span></div>${tableView(s.watchTable, false)}`;
   return waitingView();
 }
 
 actions.watch = (d) => room.send({ t: 'watch', table: d.n ? Number(d.n) : null });
+actions.imBack = () => { room.send({ t: 'imBack' }); toast('Welcome back! Your turns are yours again.'); };
+actions.afk = (d) => room.send({ t: 'afk', id: d.id, on: d.on === '1' });
 
 function timeLeft(deadline) {
   if (!deadline) return null;
@@ -877,16 +899,38 @@ function tableView(t, seated) {
     return '<p class="muted">Loading the game…</p>';
   }
   const ctx = gameCtx(t, seated);
-  const result = t.result && seated ? t.result.find((r) => r.id === s.you.id) : null;
-  const turnText = t.game.over ? 'Table finished!' : s.paused ? 'Paused by the host' : screen.turnText(ctx);
+  // While the game's last move is still animating, hold back the result.
+  const busy = !!screen.busy?.(ctx);
+  const result = t.result && seated && !busy ? t.result.find((r) => r.id === s.you.id) : null;
+  const turnText = t.game.over && !busy ? 'Game over!' : s.paused ? 'Paused by the host' : t.game.over ? 'Last throw…' : screen.turnText(ctx);
   const mine = turnText.startsWith('Your');
   return `<div class="stack" style="gap:18px">
     <div class="row" style="justify-content:space-between">
       <div class="row"><h1 style="font-size:28px;font-style:italic">${esc(s.settings.gameName)}</h1><span class="chip">${s.settings.game === 'bowling' ? 'Lane' : s.settings.game === 'connect4' || s.settings.game === 'battleship' ? 'Board' : 'Table'} ${t.n}</span></div>
-      <div class="turnbar ${mine ? 'mine' : ''}" role="status">${esc(turnText)}${!t.game.over && t.deadline && !s.paused ? ` · <span data-deadline="${t.deadline}">${timeLeft(t.deadline)}s</span>` : ''}</div>
+      <div class="row" style="gap:8px">${afkAt(t).map((id) => `<span class="chip afk-chip">Bot playing for ${esc(name(id))}</span>`).join('')}<div class="turnbar ${mine ? 'mine' : ''}" role="status">${esc(turnText)}</div></div>
     </div>
-    ${result ? `<div class="banner ${result.place === 1 ? 'teal' : 'violet'}"><h2 style="font-size:30px">${result.place === 1 ? 'You won!' : `You finished ${ordinal(result.place)}`}</h2><p style="margin-top:4px">${esc(result.stat)}${s.settings.format === 'points' ? ` · +${result.points} points` : ''}. ${s.tables.every((x) => x.over) ? '' : 'Waiting for the other tables…'}</p></div>` : ''}
+    ${result ? resultBanner(t, result, ctx, screen) : ''}
     ${screen.render(ctx)}
+  </div>`;
+}
+
+const afkAt = (t) => (t.game.over ? [] : t.ids.filter((id) => P(id)?.afk));
+
+function resultBanner(t, result, ctx, screen) {
+  const s = room.state;
+  const solo = t.ids.length === 1;
+  const title = solo ? 'Game over!' : result.place === 1 ? 'You won!' : `You finished ${ordinal(result.place)}`;
+  const big = screen.finalScore?.(ctx);
+  const others = s.phase === 'round' && !s.tables.every((x) => x.over);
+  return `<div class="banner ${result.place === 1 ? 'teal' : 'violet'} final-banner">
+    <div class="row" style="justify-content:space-between;align-items:center;gap:16px">
+      <div class="row" style="gap:18px;align-items:center">
+        ${big != null ? `<div class="final-score"><span>FINAL SCORE</span><b>${esc(String(big))}</b></div>` : ''}
+        <div><h2 style="font-size:30px">${title}</h2>
+        <p style="margin-top:4px">${big != null ? '' : esc(result.stat) + '. '}${s.settings.format === 'points' && !solo ? `+${result.points} points. ` : ''}${others ? 'Other tables are still playing.' : ''}</p></div>
+      </div>
+      <button class="btn big" style="background:#fff;color:#1B1440" data-act="backToLobby">Back to lobby</button>
+    </div>
   </div>`;
 }
 
@@ -993,13 +1037,13 @@ function dashboardView() {
       <div style="flex:999 1 560px;min-width:0;--min:260px" class="grid">
         ${s.tables.map((t) => `<div class="glow"><div class="panel stack" style="gap:10px">
           <div class="row" style="justify-content:space-between"><h3 style="font-size:22px">Table ${t.n}</h3><span class="tag">${t.over ? 'Finished' : 'Playing'}</span></div>
-          ${t.players.map((p) => { const pl = P(p.id); const r = t.result?.find((x) => x.id === p.id); return `<div class="row" style="gap:10px;font-size:14px">${avatar(pl, 30)}<span style="flex:1">${esc(name(p.id))}${t.turn === p.id && !t.over ? ' · <span style="color:#FFB547">turn</span>' : ''}</span><span class="muted" style="font-size:12px">${r ? (r.place === 1 ? 'Winner' : ordinal(r.place)) : pl && !pl.connected ? '<span style="color:#FFB547">Away</span>' : esc(p.note || '')}</span></div>`; }).join('')}
+          ${t.players.map((p) => { const pl = P(p.id); const r = t.result?.find((x) => x.id === p.id); return `<div class="row" style="gap:10px;font-size:14px">${avatar(pl, 30)}<span style="flex:1;min-width:0">${esc(name(p.id))}${t.turn === p.id && !t.over ? ' · <span style="color:#FFB547">turn</span>' : ''}${pl?.afk ? ' <span class="chip afk-chip" style="min-height:22px;padding:0 8px;font-size:11px">AFK</span>' : ''}</span><span class="muted" style="font-size:12px">${r ? (r.place === 1 ? 'Winner' : ordinal(r.place)) : pl && !pl.connected ? '<span style="color:#FFB547">Disconnected</span>' : esc(p.note || '')}</span>${!t.over && pl && pl.status !== 'left' ? `<button class="btn ${pl.afk ? 'gold' : 'ghost'}" style="min-height:32px;padding:0 10px;font-size:12px" data-act="afk" data-id="${p.id}" data-on="${pl.afk ? '0' : '1'}" aria-label="${pl.afk ? `Give ${esc(name(p.id))} their turns back` : `Mark ${esc(name(p.id))} AFK`}">${pl.afk ? 'Un-AFK' : 'AFK'}</button>` : ''}</div>`; }).join('')}
           <div class="timer" style="background:var(--bg)"><i style="width:${t.progress}%;background:var(--teal)"></i></div>
         </div></div>`).join('')}
       </div>
       <aside class="stack" style="flex:1 1 300px">
         <section class="panel"><h2 class="section-title" style="font-size:20px">Players</h2><div class="stack" style="gap:8px">
-          ${s.players.filter((p) => p.status !== 'left' && !p.isHost).map((p) => `<div class="row" style="gap:10px;font-size:14px">${avatar(p, 30)}<span style="flex:1">${esc(p.name)}</span><span class="muted" style="font-size:12px">${p.status === 'waiting' ? 'waiting' : p.role === 'spectator' ? 'watching' : ''}</span><button class="btn ghost" style="min-height:34px;padding:0 10px;font-size:12px" data-act="remove" data-id="${p.id}">Remove</button></div>`).join('') || '<span class="muted">Nobody else yet.</span>'}
+          ${s.players.filter((p) => p.status !== 'left' && !p.isHost).map((p) => `<div class="row" style="gap:10px;font-size:14px">${avatar(p, 30)}<span style="flex:1">${esc(p.name)}</span><span class="muted" style="font-size:12px">${p.afk ? 'AFK' : p.status === 'waiting' ? 'waiting' : p.role === 'spectator' ? 'watching' : ''}</span><button class="btn ghost" style="min-height:34px;padding:0 10px;font-size:12px" data-act="remove" data-id="${p.id}">Remove</button></div>`).join('') || '<span class="muted">Nobody else yet.</span>'}
         </div></section>
         <section class="panel"><h2 class="section-title" style="font-size:20px">Activity</h2><div class="stack" style="gap:6px;font-size:13px;color:#C9D0EA">
           ${(s.host?.activity || []).slice().reverse().map((a) => `<div>${esc(a.text)}</div>`).join('')}
