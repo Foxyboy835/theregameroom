@@ -28,7 +28,7 @@ tables, runs the rounds and keeps score.
   When they return they press **I'm back** (or just make a move) and the
   host gets a pop-up. Players who leave the room are played by the bot.
 
-Coming next: Hidden Imposter, Doodle Guess, Quick Trivia, open events
+Coming next: Hidden Imposter, Doodle Guess, Crokinole
 list, scheduled events, and the Housekeeping admin page (Discord sign-in).
 
 ## How it's built

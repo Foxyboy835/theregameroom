@@ -15,7 +15,6 @@ export const GAMES = {
   bowling: { name: 'Retro Bowling', min: 1, max: 6 },
   imposter: { name: 'Hidden Imposter', min: 4, max: 10 },
   doodle: { name: 'Doodle Guess', min: 3, max: 10 },
-  trivia: { name: 'Quick Trivia', min: 2, max: 20 },
 };
 for (const [id, g] of Object.entries(GAMES)) g.ready = !!MODULES[id];
 

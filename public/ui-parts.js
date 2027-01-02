@@ -36,7 +36,6 @@ export const GAME_LIST = [
   { id: 'bowling', name: 'Retro Bowling', players: '1–6 per lane', icon: 'B', grad: 'linear-gradient(120deg,#FF8A3D,#C04DFF)', ready: true, max: 6 },
   { id: 'imposter', name: 'Hidden Imposter', players: '4–10', icon: '?', grad: 'linear-gradient(120deg,#7B5CFF,#C04DFF)', ready: false },
   { id: 'doodle', name: 'Doodle Guess', players: '3–10', icon: 'Dg', grad: 'linear-gradient(120deg,#8ED82B,#14B88F)', ready: false },
-  { id: 'trivia', name: 'Quick Trivia', players: '2–20', icon: 'Q', grad: 'linear-gradient(120deg,#FFB547,#FF4D8D)', ready: false },
 ];
 
 export const HOW_TO = {
